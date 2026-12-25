@@ -1,0 +1,18 @@
+{
+  "name": "MIDI Blender Studio",
+  "short_name": "MIDI Blender",
+  "description": "iPad-first Style DNA pattern blender, humanizer, and multitrack .MID generator.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#090C14",
+  "theme_color": "#090C14",
+  "icons": [
+    {
+      "src": "/icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

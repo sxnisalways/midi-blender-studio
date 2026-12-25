@@ -1,0 +1,865 @@
+export type TimeSignature = '6/8' | '4/4';
+
+export type DrumLane = 'kick' | 'snare' | 'hihatClosed' | 'hihatOpen' | 'perc';
+
+export type DrumPattern = Record<DrumLane, number[]>;
+
+export type MusicalKey =
+  | 'C'
+  | 'Db'
+  | 'D'
+  | 'Eb'
+  | 'E'
+  | 'F'
+  | 'Gb'
+  | 'G'
+  | 'Ab'
+  | 'A'
+  | 'Bb'
+  | 'B';
+
+export type BassPatchId =
+  | 'finger-bass'
+  | 'indie-pick'
+  | 'upright-bass'
+  | 'analog-sub';
+
+export type KeysPatchId =
+  | 'dream-pad'
+  | 'rhodes-ep'
+  | 'grand-piano'
+  | 'clean-guitar'
+  | 'jazz-guitar'
+  | 'tape-organ';
+
+export interface BassStep {
+  degree: number | null;
+  octaveOffset?: number;
+  velocity: number;
+  gateSteps?: number;
+}
+
+export interface SynthStep {
+  trigger: boolean;
+  velocity: number;
+  gateSteps?: number;
+  voiceMode?: 'chord' | 'arp';
+}
+
+export interface MicroTimingProfile {
+  kick?: number;
+  snare?: number;
+  hihatClosed?: number;
+  hihatOpen?: number;
+  perc?: number;
+  bass?: number;
+  keys?: number;
+}
+
+export interface VelocityProfile {
+  accentBoost?: number;
+  ghostScale?: number;
+  bassVariation?: number;
+}
+
+export interface StyleDnaPack {
+  schemaVersion?: 1;
+  id: string;
+  name: string;
+  tag: string;
+  defaultSig: TimeSignature;
+  bpm: number;
+  key: MusicalKey;
+  swing: number;
+  density: number;
+  chords: string[];
+  drums68: DrumPattern;
+  drums44: DrumPattern;
+  bass68: BassStep[];
+  bass44: BassStep[];
+  synth68: SynthStep[];
+  synth44: SynthStep[];
+  defaultPatches?: {
+    bass: BassPatchId;
+    keys: KeysPatchId;
+  };
+  microTimingMs?: MicroTimingProfile;
+  velocityProfile?: VelocityProfile;
+}
+
+export interface PatchMeta<T extends string> {
+  id: T;
+  label: string;
+  gmProgram: number;
+  supportsStrum?: boolean;
+}
+
+export const MUSICAL_KEYS: MusicalKey[] = [
+  'C',
+  'Db',
+  'D',
+  'Eb',
+  'E',
+  'F',
+  'Gb',
+  'G',
+  'Ab',
+  'A',
+  'Bb',
+  'B',
+];
+
+export const KEY_TO_SEMITONE: Record<MusicalKey, number> = {
+  C: 0,
+  Db: 1,
+  D: 2,
+  Eb: 3,
+  E: 4,
+  F: 5,
+  Gb: 6,
+  G: 7,
+  Ab: 8,
+  A: 9,
+  Bb: 10,
+  B: 11,
+};
+
+export const DRUM_LANES: { id: DrumLane; label: string; midiNote: number }[] = [
+  { id: 'kick', label: 'KICK', midiNote: 36 },
+  { id: 'snare', label: 'SNARE', midiNote: 38 },
+  { id: 'hihatClosed', label: 'CHH', midiNote: 42 },
+  { id: 'hihatOpen', label: 'OHH', midiNote: 46 },
+  { id: 'perc', label: 'PERC', midiNote: 39 },
+];
+
+export const DRUM_NOTE_MAP: Record<DrumLane, number> = {
+  kick: 36,
+  snare: 38,
+  hihatClosed: 42,
+  hihatOpen: 46,
+  perc: 39,
+};
+
+export const BASS_PATCHES: PatchMeta<BassPatchId>[] = [
+  { id: 'finger-bass', label: 'Finger Bass', gmProgram: 33 },
+  { id: 'indie-pick', label: 'Indie Pick', gmProgram: 34 },
+  { id: 'upright-bass', label: 'Upright Bass', gmProgram: 32 },
+  { id: 'analog-sub', label: 'Analog Sub', gmProgram: 38 },
+];
+
+export const KEYS_PATCHES: PatchMeta<KeysPatchId>[] = [
+  { id: 'dream-pad', label: 'Dream Pad', gmProgram: 89, supportsStrum: false },
+  { id: 'rhodes-ep', label: 'Rhodes EP', gmProgram: 4, supportsStrum: true },
+  { id: 'grand-piano', label: 'Grand Piano', gmProgram: 0, supportsStrum: false },
+  { id: 'clean-guitar', label: 'Clean Guitar', gmProgram: 27, supportsStrum: true },
+  { id: 'jazz-guitar', label: 'Jazz Guitar', gmProgram: 26, supportsStrum: true },
+  { id: 'tape-organ', label: 'Tape Organ', gmProgram: 16, supportsStrum: false },
+];
+
+export const PPQN = 480;
+export const TICKS_PER_STEP = 120;
+
+export const TIME_SIGNATURE_META_BYTES: Record<TimeSignature, readonly number[]> = {
+  '6/8': [0xff, 0x58, 0x04, 0x06, 0x03, 0x18, 0x08],
+  '4/4': [0xff, 0x58, 0x04, 0x04, 0x02, 0x18, 0x08],
+};
+
+export function getStepsPerBar(sig: TimeSignature): 12 | 16 {
+  return sig === '6/8' ? 12 : 16;
+}
+
+export function getTicksPerBar(sig: TimeSignature, ppqn = PPQN): number {
+  const scale = ppqn / 480;
+  return Math.round((sig === '6/8' ? 1440 : 1920) * scale);
+}
+
+export function getBassPatchMeta(id: BassPatchId): PatchMeta<BassPatchId> {
+  return BASS_PATCHES.find((p) => p.id === id) ?? BASS_PATCHES[0];
+}
+
+export function getKeysPatchMeta(id: KeysPatchId): PatchMeta<KeysPatchId> {
+  return KEYS_PATCHES.find((p) => p.id === id) ?? KEYS_PATCHES[0];
+}
+
+const MAJOR_SCALE_INTERVALS = [0, 2, 4, 5, 7, 9, 11];
+
+const ROMAN_TO_DEGREE: Record<string, { index: number; isMinorDefault: boolean }> = {
+  I: { index: 0, isMinorDefault: false },
+  i: { index: 0, isMinorDefault: true },
+  II: { index: 1, isMinorDefault: false },
+  ii: { index: 1, isMinorDefault: true },
+  III: { index: 2, isMinorDefault: false },
+  iii: { index: 2, isMinorDefault: true },
+  IV: { index: 3, isMinorDefault: false },
+  iv: { index: 3, isMinorDefault: true },
+  V: { index: 4, isMinorDefault: false },
+  v: { index: 4, isMinorDefault: true },
+  VI: { index: 5, isMinorDefault: false },
+  vi: { index: 5, isMinorDefault: true },
+  VII: { index: 6, isMinorDefault: false },
+  vii: { index: 6, isMinorDefault: true },
+};
+
+export interface ParsedChord {
+  symbol: string;
+  bassMidi: number;
+  voicingMidi: number[];
+  scaleIntervals: number[];
+}
+
+export function parseRomanChord(roman: string, key: MusicalKey): ParsedChord {
+  const trimmed = roman.trim();
+  const match = /^([b#]?)(VII|VI|IV|V|III|II|I|vii|vi|iv|v|iii|ii|i)(.*)$/.exec(trimmed);
+  const keySemitone = KEY_TO_SEMITONE[key] ?? 0;
+
+  if (!match) {
+    const root = 48 + keySemitone;
+    return {
+      symbol: trimmed || 'I',
+      bassMidi: root - 12,
+      voicingMidi: [root + 12, root + 16, root + 19, root + 23],
+      scaleIntervals: [0, 4, 7, 11],
+    };
+  }
+
+  const [, accidental, numeral, suffixRaw] = match;
+  const info = ROMAN_TO_DEGREE[numeral];
+  const accOffset = accidental === 'b' ? -1 : accidental === '#' ? 1 : 0;
+  const semitone = MAJOR_SCALE_INTERVALS[info.index] + accOffset;
+  const suffix = suffixRaw.toLowerCase();
+
+  let intervals: number[];
+  const isMinor =
+    (info.isMinorDefault && !suffix.startsWith('maj') && !suffix.startsWith('dom')) ||
+    suffix.startsWith('m') && !suffix.startsWith('maj');
+
+  if (suffix.includes('dim7')) {
+    intervals = [0, 3, 6, 9];
+  } else if (suffix.includes('dim')) {
+    intervals = [0, 3, 6];
+  } else if (suffix.includes('maj9')) {
+    intervals = [0, 4, 7, 11, 14];
+  } else if (suffix.includes('maj7')) {
+    intervals = [0, 4, 7, 11];
+  } else if (suffix.includes('m9')) {
+    intervals = [0, 3, 7, 10, 14];
+  } else if (suffix.includes('m7')) {
+    intervals = [0, 3, 7, 10];
+  } else if (suffix.includes('add9')) {
+    intervals = isMinor ? [0, 3, 7, 14] : [0, 4, 7, 14];
+  } else if (suffix.includes('9')) {
+    intervals = [0, 4, 7, 10, 14];
+  } else if (suffix.includes('6')) {
+    intervals = isMinor ? [0, 3, 7, 9] : [0, 4, 7, 9];
+  } else if (suffix.includes('7')) {
+    intervals = isMinor ? [0, 3, 7, 10] : [0, 4, 7, 10];
+  } else if (suffix.includes('sus4')) {
+    intervals = [0, 5, 7];
+  } else if (suffix.includes('sus2')) {
+    intervals = [0, 2, 7];
+  } else {
+    intervals = isMinor ? [0, 3, 7] : [0, 4, 7];
+  }
+
+  // Keep bass comfortably in E1–D#3 range (MIDI 36–50)
+  let bassMidi = 36 + ((keySemitone + semitone + 120) % 12);
+  if (bassMidi > 47) bassMidi -= 12;
+  if (bassMidi < 36) bassMidi += 12;
+
+  // Keep chord root near middle C (MIDI 57–68) with warm open voicing
+  const chordRoot = 60 + (((keySemitone + semitone) % 12) + 12) % 12;
+  const voicingMidi = intervals.map((iv, idx) => {
+    let n = chordRoot + iv;
+    if (idx === 0 && n > 66) n -= 12;
+    if (n > 81) n -= 12;
+    return n;
+  });
+  voicingMidi.sort((a, b) => a - b);
+
+  return {
+    symbol: trimmed,
+    bassMidi,
+    voicingMidi,
+    scaleIntervals: intervals,
+  };
+}
+
+export function resolveBassMidi(
+  step: BassStep,
+  chord: ParsedChord
+): number | null {
+  if (step.degree === null || step.degree === undefined) return null;
+  const degree = step.degree;
+  const octaveOffset = step.octaveOffset ?? 0;
+
+  let interval = 0;
+  if (degree === 1) interval = 0;
+  else if (degree === 2) interval = chord.scaleIntervals.includes(2) ? 2 : 2;
+  else if (degree === 3) interval = chord.scaleIntervals[1] ?? 4;
+  else if (degree === 4) interval = 5;
+  else if (degree === 5) interval = chord.scaleIntervals[2] ?? 7;
+  else if (degree === 6) interval = chord.scaleIntervals.includes(9) ? 9 : 9;
+  else if (degree === 7) interval = chord.scaleIntervals[3] ?? 11;
+  else if (degree === 8) interval = 12;
+  else interval = 0;
+
+  return Math.max(24, Math.min(67, chord.bassMidi + interval + octaveOffset * 12));
+}
+
+function makeBass(
+  steps: (number | null)[],
+  vels: number[],
+  gate = 2,
+  octaves?: number[]
+): BassStep[] {
+  return steps.map((degree, i) => ({
+    degree,
+    velocity: vels[i] ?? (degree === null ? 0 : 92),
+    octaveOffset: octaves?.[i] ?? 0,
+    gateSteps: degree === null ? 0 : gate,
+  }));
+}
+
+function makeSynth(
+  triggers: number[],
+  gate = 3,
+  voiceMode: 'chord' | 'arp' = 'chord'
+): SynthStep[] {
+  return triggers.map((velocity) => ({
+    trigger: velocity > 0,
+    velocity,
+    gateSteps: velocity > 0 ? gate : 0,
+    voiceMode,
+  }));
+}
+
+export const BUILT_IN_PRESETS: StyleDnaPack[] = [
+  {
+    schemaVersion: 1,
+    id: 'mars-loner',
+    name: 'Mars Loner',
+    tag: 'Dream-Pop',
+    defaultSig: '6/8',
+    bpm: 120,
+    key: 'C',
+    swing: 12,
+    density: 68,
+    chords: ['Imaj7', 'vim7', 'IVmaj7', 'V6'],
+    defaultPatches: {
+      bass: 'finger-bass',
+      keys: 'clean-guitar',
+    },
+    drums68: {
+      kick: [108, 0, 0, 0, 0, 62, 0, 0, 86, 0, 0, 0],
+      snare: [0, 0, 0, 0, 0, 0, 102, 0, 0, 0, 44, 0],
+      hihatClosed: [86, 0, 64, 0, 74, 0, 84, 0, 62, 0, 68, 0],
+      hihatOpen: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 78],
+      perc: [0, 0, 0, 56, 0, 0, 0, 0, 0, 52, 0, 0],
+    },
+    drums44: {
+      kick: [108, 0, 0, 0, 0, 0, 72, 0, 96, 0, 0, 0, 0, 0, 58, 0],
+      snare: [0, 0, 0, 0, 102, 0, 0, 42, 0, 0, 0, 0, 104, 0, 0, 0],
+      hihatClosed: [86, 0, 62, 0, 80, 0, 64, 0, 86, 0, 62, 0, 78, 0, 60, 0],
+      hihatOpen: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 82, 0],
+      perc: [0, 0, 0, 0, 0, 0, 56, 0, 0, 0, 0, 0, 0, 0, 52, 0],
+    },
+    bass68: makeBass(
+      [1, null, null, 5, null, 3, 1, null, 5, null, 7, null],
+      [104, 0, 0, 78, 0, 72, 96, 0, 82, 0, 74, 0],
+      2
+    ),
+    bass44: makeBass(
+      [1, null, null, 5, null, null, 3, null, 1, null, 5, null, null, 7, 5, null],
+      [104, 0, 0, 80, 0, 0, 76, 0, 96, 0, 84, 0, 0, 74, 72, 0],
+      2
+    ),
+    synth68: makeSynth([92, 0, 0, 0, 64, 0, 86, 0, 0, 0, 68, 0], 4, 'chord'),
+    synth44: makeSynth([90, 0, 0, 0, 0, 0, 68, 0, 84, 0, 0, 0, 0, 0, 66, 0], 4, 'chord'),
+    microTimingMs: { snare: 4.5, hihatClosed: -1.5, bass: 1.5, keys: 2 },
+    velocityProfile: { accentBoost: 10, ghostScale: 0.88, bassVariation: 8 },
+  },
+  {
+    schemaVersion: 1,
+    id: 'bedroom-lofi',
+    name: 'Bedroom Lo-Fi',
+    tag: 'Dusty Chill',
+    defaultSig: '4/4',
+    bpm: 88,
+    key: 'F',
+    swing: 54,
+    density: 58,
+    chords: ['Imaj7', 'vim7', 'iim7', 'V9'],
+    defaultPatches: {
+      bass: 'upright-bass',
+      keys: 'rhodes-ep',
+    },
+    drums68: {
+      kick: [104, 0, 0, 0, 74, 0, 0, 0, 0, 66, 0, 0],
+      snare: [0, 0, 0, 0, 0, 40, 96, 0, 0, 0, 0, 46],
+      hihatClosed: [74, 0, 56, 48, 70, 0, 72, 0, 54, 46, 68, 0],
+      hihatOpen: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 66],
+      perc: [0, 0, 44, 0, 0, 0, 0, 0, 48, 0, 0, 0],
+    },
+    drums44: {
+      kick: [106, 0, 0, 0, 0, 0, 0, 68, 0, 0, 92, 0, 0, 0, 0, 58],
+      snare: [0, 0, 0, 0, 98, 0, 0, 42, 0, 40, 0, 0, 100, 0, 0, 0],
+      hihatClosed: [76, 0, 58, 42, 72, 0, 56, 0, 74, 0, 54, 44, 72, 0, 58, 0],
+      hihatOpen: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 68, 0],
+      perc: [0, 0, 0, 48, 0, 0, 0, 0, 0, 0, 0, 44, 0, 0, 0, 0],
+    },
+    bass68: makeBass(
+      [1, null, null, null, 3, null, 5, null, null, 7, null, null],
+      [98, 0, 0, 0, 74, 0, 88, 0, 0, 76, 0, 0],
+      3
+    ),
+    bass44: makeBass(
+      [1, null, null, null, null, null, 3, null, 5, null, 1, null, null, 7, null, null],
+      [100, 0, 0, 0, 0, 0, 76, 0, 90, 0, 82, 0, 0, 72, 0, 0],
+      3
+    ),
+    synth68: makeSynth([88, 0, 0, 0, 0, 0, 78, 0, 0, 62, 0, 0], 5, 'chord'),
+    synth44: makeSynth([90, 0, 0, 0, 0, 0, 62, 0, 82, 0, 0, 0, 0, 0, 60, 0], 6, 'chord'),
+    microTimingMs: { snare: 6.5, hihatClosed: 2.5, bass: 3, keys: 4 },
+    velocityProfile: { accentBoost: 8, ghostScale: 0.82, bassVariation: 10 },
+  },
+  {
+    schemaVersion: 1,
+    id: 'city-pop',
+    name: 'City Pop',
+    tag: '80s Groove',
+    defaultSig: '4/4',
+    bpm: 112,
+    key: 'D',
+    swing: 18,
+    density: 78,
+    chords: ['IVmaj7', 'V6', 'iiim7', 'vim7'],
+    defaultPatches: {
+      bass: 'indie-pick',
+      keys: 'rhodes-ep',
+    },
+    drums68: {
+      kick: [112, 0, 0, 78, 0, 0, 94, 0, 0, 80, 0, 0],
+      snare: [0, 0, 0, 102, 0, 48, 0, 0, 0, 108, 0, 50],
+      hihatClosed: [94, 62, 78, 86, 62, 74, 92, 60, 78, 86, 62, 70],
+      hihatOpen: [0, 0, 0, 0, 0, 78, 0, 0, 0, 0, 0, 82],
+      perc: [0, 0, 72, 0, 0, 0, 0, 0, 76, 0, 62, 0],
+    },
+    drums44: {
+      kick: [114, 0, 0, 68, 0, 0, 82, 0, 108, 0, 74, 0, 0, 0, 80, 0],
+      snare: [0, 0, 0, 0, 110, 0, 0, 54, 0, 46, 0, 0, 112, 0, 0, 56],
+      hihatClosed: [92, 58, 76, 56, 88, 56, 78, 58, 92, 58, 76, 56, 86, 58, 74, 0],
+      hihatOpen: [0, 0, 0, 0, 0, 0, 0, 84, 0, 0, 0, 0, 0, 0, 0, 88],
+      perc: [0, 0, 68, 0, 0, 0, 0, 0, 0, 0, 72, 0, 0, 60, 0, 0],
+    },
+    bass68: makeBass(
+      [1, null, 8, 5, null, 3, 1, null, 7, 5, null, 8],
+      [110, 0, 84, 92, 0, 80, 102, 0, 86, 94, 0, 88],
+      1,
+      [0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1]
+    ),
+    bass44: makeBass(
+      [1, null, 8, 1, null, 5, 7, null, 1, null, 8, 5, null, 3, 5, null],
+      [112, 0, 88, 82, 0, 96, 84, 0, 104, 0, 88, 92, 0, 82, 90, 0],
+      1,
+      [0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0]
+    ),
+    synth68: makeSynth([96, 0, 70, 0, 84, 0, 92, 0, 72, 0, 86, 0], 2, 'chord'),
+    synth44: makeSynth([96, 0, 72, 0, 0, 0, 88, 0, 0, 0, 78, 0, 90, 0, 72, 0], 2, 'chord'),
+    microTimingMs: { snare: 3.5, hihatClosed: -2, bass: -1, keys: 1 },
+    velocityProfile: { accentBoost: 12, ghostScale: 0.9, bassVariation: 7 },
+  },
+  {
+    schemaVersion: 1,
+    id: 'shoegaze',
+    name: 'Shoegaze',
+    tag: 'Indie Wash',
+    defaultSig: '6/8',
+    bpm: 128,
+    key: 'G',
+    swing: 8,
+    density: 82,
+    chords: ['Imaj7', 'iiim7', 'IVmaj7', 'Iadd9'],
+    defaultPatches: {
+      bass: 'indie-pick',
+      keys: 'dream-pad',
+    },
+    drums68: {
+      kick: [116, 0, 78, 0, 0, 74, 102, 0, 88, 0, 72, 0],
+      snare: [0, 0, 0, 0, 0, 56, 112, 0, 0, 0, 0, 62],
+      hihatClosed: [90, 70, 76, 84, 68, 76, 88, 68, 74, 84, 68, 0],
+      hihatOpen: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 92],
+      perc: [82, 0, 0, 0, 0, 0, 76, 0, 0, 0, 0, 0],
+    },
+    drums44: {
+      kick: [116, 0, 82, 0, 0, 0, 88, 0, 112, 0, 80, 0, 0, 0, 86, 0],
+      snare: [0, 0, 0, 0, 112, 0, 0, 58, 0, 0, 0, 0, 114, 0, 0, 66],
+      hihatClosed: [88, 66, 74, 66, 86, 66, 74, 66, 88, 66, 74, 66, 84, 66, 0, 0],
+      hihatOpen: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 94, 0],
+      perc: [80, 0, 0, 0, 0, 0, 0, 0, 76, 0, 0, 0, 0, 0, 0, 0],
+    },
+    bass68: makeBass(
+      [1, 1, null, 1, 5, null, 1, 1, null, 5, 3, null],
+      [108, 86, 0, 94, 90, 0, 104, 84, 0, 92, 88, 0],
+      2
+    ),
+    bass44: makeBass(
+      [1, 1, 1, 1, 5, 5, 5, 5, 1, 1, 1, 1, 3, 3, 5, 5],
+      [108, 82, 92, 80, 98, 80, 90, 82, 106, 82, 92, 80, 96, 84, 98, 86],
+      1
+    ),
+    synth68: makeSynth([98, 0, 0, 78, 0, 0, 94, 0, 0, 76, 0, 0], 6, 'chord'),
+    synth44: makeSynth([98, 0, 0, 0, 76, 0, 0, 0, 94, 0, 0, 0, 78, 0, 0, 0], 8, 'chord'),
+    microTimingMs: { snare: 4, hihatClosed: -1, bass: 0.5, keys: 2.5 },
+    velocityProfile: { accentBoost: 11, ghostScale: 0.86, bassVariation: 6 },
+  },
+];
+
+function deterministicKeep(stepIndex: number, laneSeed: number, densityPct: number): boolean {
+  const threshold = Math.max(0, Math.min(100, densityPct)) / 100;
+  // Always keep strong downbeats if present
+  if (stepIndex === 0) return true;
+  const h = Math.sin((stepIndex + 1) * 12.9898 + laneSeed * 78.233) * 43758.5453;
+  const frac = h - Math.floor(h);
+  return frac <= Math.max(0.25, threshold);
+}
+
+export interface BlendedPatterns {
+  drums: DrumPattern;
+  bass: BassStep[];
+  synth: SynthStep[];
+  chords: string[];
+  swing: number;
+}
+
+export function blendStyleDna(
+  styleA: StyleDnaPack,
+  styleB: StyleDnaPack,
+  blendPct: number,
+  sig: TimeSignature,
+  densityPct: number
+): BlendedPatterns {
+  const ratio = Math.max(0, Math.min(100, blendPct)) / 100;
+  const steps = getStepsPerBar(sig);
+  const drumsA = sig === '6/8' ? styleA.drums68 : styleA.drums44;
+  const drumsB = sig === '6/8' ? styleB.drums68 : styleB.drums44;
+  const bassA = sig === '6/8' ? styleA.bass68 : styleA.bass44;
+  const bassB = sig === '6/8' ? styleB.bass68 : styleB.bass44;
+  const synthA = sig === '6/8' ? styleA.synth68 : styleA.synth44;
+  const synthB = sig === '6/8' ? styleB.synth68 : styleB.synth44;
+
+  const drums: DrumPattern = {
+    kick: [],
+    snare: [],
+    hihatClosed: [],
+    hihatOpen: [],
+    perc: [],
+  };
+
+  DRUM_LANES.forEach((lane, laneIdx) => {
+    const arrA = drumsA[lane.id];
+    const arrB = drumsB[lane.id];
+    const out: number[] = [];
+    for (let i = 0; i < steps; i++) {
+      const a = arrA[i] ?? 0;
+      const b = arrB[i] ?? 0;
+      const weighted = Math.round(a * (1 - ratio) + b * ratio);
+      const keepCore = i === 0 && lane.id === 'kick';
+      if (weighted >= 32) {
+        if (keepCore || deterministicKeep(i, laneIdx + 1, densityPct) || weighted >= 95) {
+          out.push(Math.min(127, Math.max(36, weighted)));
+        } else {
+          out.push(0);
+        }
+      } else {
+        out.push(0);
+      }
+    }
+    drums[lane.id] = out;
+  });
+
+  const bass: BassStep[] = [];
+  for (let i = 0; i < steps; i++) {
+    const pickB = ratio > 0.5 || (ratio > 0.25 && i % 4 === 2);
+    const src = pickB ? bassB[i] : bassA[i];
+    if (!src || src.degree === null) {
+      bass.push({ degree: null, velocity: 0, gateSteps: 0 });
+    } else if (i === 0 || deterministicKeep(i, 11, Math.max(40, densityPct))) {
+      bass.push({ ...src });
+    } else {
+      bass.push({ degree: null, velocity: 0, gateSteps: 0 });
+    }
+  }
+
+  const synth: SynthStep[] = [];
+  for (let i = 0; i < steps; i++) {
+    const a = synthA[i];
+    const b = synthB[i];
+    const src = ratio >= 0.5 ? b : a;
+    const mixedVel = Math.round((a?.velocity ?? 0) * (1 - ratio) + (b?.velocity ?? 0) * ratio);
+    if (mixedVel >= 28 && (i === 0 || deterministicKeep(i, 19, Math.max(35, densityPct)))) {
+      synth.push({
+        trigger: true,
+        velocity: Math.min(127, Math.max(40, mixedVel)),
+        gateSteps: src?.gateSteps ?? (sig === '6/8' ? 4 : 4),
+        voiceMode: src?.voiceMode ?? 'chord',
+      });
+    } else {
+      synth.push({ trigger: false, velocity: 0, gateSteps: 0 });
+    }
+  }
+
+  const chords = ratio >= 0.5 ? [...styleB.chords] : [...styleA.chords];
+  const swing = Math.round(styleA.swing * (1 - ratio) + styleB.swing * ratio);
+
+  return { drums, bass, synth, chords, swing };
+}
+
+export function exportStyleDnaJson(pack: StyleDnaPack): string {
+  const payload: StyleDnaPack = {
+    schemaVersion: 1,
+    id: pack.id,
+    name: pack.name,
+    tag: pack.tag,
+    defaultSig: pack.defaultSig,
+    bpm: pack.bpm,
+    key: pack.key,
+    swing: pack.swing,
+    density: pack.density,
+    chords: [...pack.chords],
+    drums68: cloneDrumPattern(pack.drums68),
+    drums44: cloneDrumPattern(pack.drums44),
+    bass68: pack.bass68.map((s) => ({ ...s })),
+    bass44: pack.bass44.map((s) => ({ ...s })),
+    synth68: pack.synth68.map((s) => ({ ...s })),
+    synth44: pack.synth44.map((s) => ({ ...s })),
+    ...(pack.defaultPatches ? { defaultPatches: { ...pack.defaultPatches } } : {}),
+    ...(pack.microTimingMs ? { microTimingMs: { ...pack.microTimingMs } } : {}),
+    ...(pack.velocityProfile ? { velocityProfile: { ...pack.velocityProfile } } : {}),
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+export function cloneDrumPattern(pattern: DrumPattern): DrumPattern {
+  return {
+    kick: [...pattern.kick],
+    snare: [...pattern.snare],
+    hihatClosed: [...pattern.hihatClosed],
+    hihatOpen: [...pattern.hihatOpen],
+    perc: [...pattern.perc],
+  };
+}
+
+function isObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function validateDrumPattern(
+  candidate: unknown,
+  expectedLength: 12 | 16,
+  fieldName: string,
+  errors: string[]
+): boolean {
+  if (!isObject(candidate)) {
+    errors.push(`${fieldName} must be an object with drum lane arrays.`);
+    return false;
+  }
+  let valid = true;
+  for (const lane of DRUM_LANES) {
+    const arr = candidate[lane.id];
+    if (!Array.isArray(arr) || arr.length !== expectedLength) {
+      errors.push(`${fieldName}.${lane.id} must be an array of length ${expectedLength}.`);
+      valid = false;
+      continue;
+    }
+    if (!arr.every((n) => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 127)) {
+      errors.push(`${fieldName}.${lane.id} values must be numbers between 0 and 127.`);
+      valid = false;
+    }
+  }
+  return valid;
+}
+
+function validateBassArray(
+  candidate: unknown,
+  expectedLength: 12 | 16,
+  fieldName: string,
+  errors: string[]
+): boolean {
+  if (!Array.isArray(candidate) || candidate.length !== expectedLength) {
+    errors.push(`${fieldName} must be an array of length ${expectedLength}.`);
+    return false;
+  }
+  let valid = true;
+  candidate.forEach((step, idx) => {
+    if (!isObject(step)) {
+      errors.push(`${fieldName}[${idx}] must be an object.`);
+      valid = false;
+      return;
+    }
+    const degOk = step.degree === null || (typeof step.degree === 'number' && Number.isFinite(step.degree));
+    const velOk = typeof step.velocity === 'number' && step.velocity >= 0 && step.velocity <= 127;
+    if (!degOk || !velOk) {
+      errors.push(`${fieldName}[${idx}] requires degree (number|null) and velocity (0..127).`);
+      valid = false;
+    }
+  });
+  return valid;
+}
+
+function validateSynthArray(
+  candidate: unknown,
+  expectedLength: 12 | 16,
+  fieldName: string,
+  errors: string[]
+): boolean {
+  if (!Array.isArray(candidate) || candidate.length !== expectedLength) {
+    errors.push(`${fieldName} must be an array of length ${expectedLength}.`);
+    return false;
+  }
+  let valid = true;
+  candidate.forEach((step, idx) => {
+    if (!isObject(step)) {
+      errors.push(`${fieldName}[${idx}] must be an object.`);
+      valid = false;
+      return;
+    }
+    const trigOk = typeof step.trigger === 'boolean';
+    const velOk = typeof step.velocity === 'number' && step.velocity >= 0 && step.velocity <= 127;
+    if (!trigOk || !velOk) {
+      errors.push(`${fieldName}[${idx}] requires trigger (boolean) and velocity (0..127).`);
+      valid = false;
+    }
+  });
+  return valid;
+}
+
+export type ImportStyleDnaResult =
+  | { ok: true; pack: StyleDnaPack }
+  | { ok: false; errors: string[] };
+
+export function importStyleDnaJson(raw: string): ImportStyleDnaResult {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    return {
+      ok: false,
+      errors: [`Invalid JSON syntax: ${err instanceof Error ? err.message : String(err)}`],
+    };
+  }
+
+  if (!isObject(parsed)) {
+    return { ok: false, errors: ['Root JSON value must be an object.'] };
+  }
+
+  const errors: string[] = [];
+
+  for (const field of ['id', 'name', 'tag'] as const) {
+    if (typeof parsed[field] !== 'string' || parsed[field].trim().length === 0) {
+      errors.push(`${field} must be a non-empty string.`);
+    }
+  }
+
+  if (parsed.defaultSig !== '6/8' && parsed.defaultSig !== '4/4') {
+    errors.push(`defaultSig must be "6/8" or "4/4".`);
+  }
+
+  if (typeof parsed.bpm !== 'number' || !Number.isFinite(parsed.bpm) || parsed.bpm < 40 || parsed.bpm > 240) {
+    errors.push(`bpm must be a number between 40 and 240.`);
+  }
+
+  if (typeof parsed.key !== 'string' || !MUSICAL_KEYS.includes(parsed.key as MusicalKey)) {
+    errors.push(`key must be one of: ${MUSICAL_KEYS.join(', ')}.`);
+  }
+
+  if (typeof parsed.swing !== 'number' || !Number.isFinite(parsed.swing) || parsed.swing < 0 || parsed.swing > 100) {
+    errors.push(`swing must be a number between 0 and 100.`);
+  }
+
+  if (
+    typeof parsed.density !== 'number' ||
+    !Number.isFinite(parsed.density) ||
+    parsed.density < 0 ||
+    parsed.density > 100
+  ) {
+    errors.push(`density must be a number between 0 and 100.`);
+  }
+
+  if (
+    !Array.isArray(parsed.chords) ||
+    parsed.chords.length < 1 ||
+    !parsed.chords.every((c) => typeof c === 'string' && c.trim().length > 0)
+  ) {
+    errors.push('chords must be a non-empty array of chord strings.');
+  }
+
+  validateDrumPattern(parsed.drums68, 12, 'drums68', errors);
+  validateDrumPattern(parsed.drums44, 16, 'drums44', errors);
+  validateBassArray(parsed.bass68, 12, 'bass68', errors);
+  validateBassArray(parsed.bass44, 16, 'bass44', errors);
+  validateSynthArray(parsed.synth68, 12, 'synth68', errors);
+  validateSynthArray(parsed.synth44, 16, 'synth44', errors);
+
+  if (parsed.microTimingMs !== undefined) {
+    if (!isObject(parsed.microTimingMs)) {
+      errors.push('microTimingMs must be an object when provided.');
+    } else {
+      for (const [k, v] of Object.entries(parsed.microTimingMs)) {
+        if (typeof v !== 'number' || !Number.isFinite(v)) {
+          errors.push(`microTimingMs.${k} must be a finite number.`);
+        }
+      }
+    }
+  }
+
+  if (parsed.velocityProfile !== undefined) {
+    if (!isObject(parsed.velocityProfile)) {
+      errors.push('velocityProfile must be an object when provided.');
+    } else {
+      for (const [k, v] of Object.entries(parsed.velocityProfile)) {
+        if (typeof v !== 'number' || !Number.isFinite(v)) {
+          errors.push(`velocityProfile.${k} must be a finite number.`);
+        }
+      }
+    }
+  }
+
+  if (errors.length > 0) {
+    return { ok: false, errors };
+  }
+
+  const pack: StyleDnaPack = {
+    schemaVersion: 1,
+    id: (parsed.id as string).trim(),
+    name: (parsed.name as string).trim(),
+    tag: (parsed.tag as string).trim(),
+    defaultSig: parsed.defaultSig as TimeSignature,
+    bpm: Math.round(parsed.bpm as number),
+    key: parsed.key as MusicalKey,
+    swing: Math.round(parsed.swing as number),
+    density: Math.round(parsed.density as number),
+    chords: (parsed.chords as string[]).map((c) => c.trim()),
+    drums68: cloneDrumPattern(parsed.drums68 as DrumPattern),
+    drums44: cloneDrumPattern(parsed.drums44 as DrumPattern),
+    bass68: (parsed.bass68 as BassStep[]).map((s) => ({ ...s })),
+    bass44: (parsed.bass44 as BassStep[]).map((s) => ({ ...s })),
+    synth68: (parsed.synth68 as SynthStep[]).map((s) => ({ ...s })),
+    synth44: (parsed.synth44 as SynthStep[]).map((s) => ({ ...s })),
+    ...(parsed.defaultPatches && isObject(parsed.defaultPatches)
+      ? {
+          defaultPatches: {
+            bass: BASS_PATCHES.some((p) => p.id === (parsed.defaultPatches as Record<string, unknown>).bass)
+              ? ((parsed.defaultPatches as Record<string, unknown>).bass as BassPatchId)
+              : 'finger-bass',
+            keys: KEYS_PATCHES.some((p) => p.id === (parsed.defaultPatches as Record<string, unknown>).keys)
+              ? ((parsed.defaultPatches as Record<string, unknown>).keys as KeysPatchId)
+              : 'clean-guitar',
+          },
+        }
+      : {}),
+    ...(parsed.microTimingMs ? { microTimingMs: { ...(parsed.microTimingMs as MicroTimingProfile) } } : {}),
+    ...(parsed.velocityProfile ? { velocityProfile: { ...(parsed.velocityProfile as VelocityProfile) } } : {}),
+  };
+
+  return { ok: true, pack };
+}

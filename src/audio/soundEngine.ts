@@ -1,0 +1,684 @@
+import {
+  BassPatchId,
+  DrumLane,
+  DRUM_NOTE_MAP,
+  getBassPatchMeta,
+  getKeysPatchMeta,
+  KeysPatchId,
+} from '../data/styleDna';
+import {
+  buildPatternSequence,
+  GeneratedSequence,
+  isTrackAudible,
+  ScheduledNoteEvent,
+  SequenceConfig,
+  TrackId,
+  TrackMixerState,
+} from '../midi/patternEngine';
+
+export type EngineMode = 'SF2' | 'SAMPLE' | 'SYNTH';
+
+export interface EffectsState {
+  reverb: number; // 0..100
+  chorus: number; // 0..100
+  tone: number; // 0..100
+}
+
+type Sf2SynthLike = {
+  soundBankManager: {
+    addSoundBank(soundBankBuffer: ArrayBuffer, id: string, bankOffset?: number): Promise<void>;
+  };
+  isReady: Promise<unknown>;
+  connect(destination: AudioNode): void;
+  disconnect(destination?: AudioNode): void;
+  noteOn(channel: number, midiNote: number, velocity: number): void;
+  noteOff(channel: number, midiNote: number): void;
+  programChange(channel: number, programNumber: number): void;
+  controllerChange(channel: number, controller: number, value: number): void;
+  stopAll(force?: boolean): void;
+  destroy(): void;
+};
+
+function midiToFreq(midi: number): number {
+  return 440 * Math.pow(2, (midi - 69) / 12);
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
+function createReverbImpulse(ctx: AudioContext, durationSec = 2.1, decay = 2.8): AudioBuffer {
+  const rate = ctx.sampleRate;
+  const length = Math.floor(rate * durationSec);
+  const impulse = ctx.createBuffer(2, length, rate);
+  for (let ch = 0; ch < 2; ch++) {
+    const data = impulse.getChannelData(ch);
+    for (let i = 0; i < length; i++) {
+      const env = Math.pow(1 - i / length, decay);
+      data[i] = (Math.random() * 2 - 1) * env;
+    }
+  }
+  return impulse;
+}
+
+function buildDrumSamples(ctx: AudioContext): Record<DrumLane, AudioBuffer> {
+  const sr = ctx.sampleRate;
+
+  // Punchy acoustic/indie kick
+  const kickBuf = ctx.createBuffer(1, Math.floor(sr * 0.35), sr);
+  const kick = kickBuf.getChannelData(0);
+  let kPhase = 0;
+  for (let i = 0; i < kick.length; i++) {
+    const t = i / sr;
+    const freq = 48 + 115 * Math.exp(-t * 28);
+    kPhase += (2 * Math.PI * freq) / sr;
+    const env = Math.exp(-t * 9.5);
+    const click = Math.exp(-t * 140) * (Math.random() * 2 - 1) * 0.25;
+    kick[i] = Math.tanh((Math.sin(kPhase) * env + click) * 1.35) * 0.9;
+  }
+
+  // Warm snappy snare
+  const snareBuf = ctx.createBuffer(1, Math.floor(sr * 0.28), sr);
+  const snare = snareBuf.getChannelData(0);
+  let sPhase = 0;
+  for (let i = 0; i < snare.length; i++) {
+    const t = i / sr;
+    const freq = 185 + 90 * Math.exp(-t * 40);
+    sPhase += (2 * Math.PI * freq) / sr;
+    const body = Math.sin(sPhase) * Math.exp(-t * 22) * 0.45;
+    const noise = (Math.random() * 2 - 1) * Math.exp(-t * 14) * 0.65;
+    snare[i] = Math.tanh((body + noise) * 1.2) * 0.8;
+  }
+
+  // Crisp closed hi-hat
+  const chhBuf = ctx.createBuffer(1, Math.floor(sr * 0.085), sr);
+  const chh = chhBuf.getChannelData(0);
+  let prevNoise = 0;
+  for (let i = 0; i < chh.length; i++) {
+    const t = i / sr;
+    const raw = Math.random() * 2 - 1;
+    const hp = raw - prevNoise * 0.85;
+    prevNoise = raw;
+    chh[i] = hp * Math.exp(-t * 52) * 0.55;
+  }
+
+  // Airy open hi-hat
+  const ohhBuf = ctx.createBuffer(1, Math.floor(sr * 0.36), sr);
+  const ohh = ohhBuf.getChannelData(0);
+  prevNoise = 0;
+  for (let i = 0; i < ohh.length; i++) {
+    const t = i / sr;
+    const raw = Math.random() * 2 - 1;
+    const hp = raw - prevNoise * 0.82;
+    prevNoise = raw;
+    ohh[i] = hp * Math.exp(-t * 9.5) * 0.48;
+  }
+
+  // Rim / clap perc
+  const percBuf = ctx.createBuffer(1, Math.floor(sr * 0.16), sr);
+  const perc = percBuf.getChannelData(0);
+  for (let i = 0; i < perc.length; i++) {
+    const t = i / sr;
+    const ping = Math.sin(2 * Math.PI * 760 * t) * Math.exp(-t * 36) * 0.42;
+    const clap = (Math.random() * 2 - 1) * Math.exp(-t * 28) * 0.38;
+    perc[i] = (ping + clap) * 0.8;
+  }
+
+  return {
+    kick: kickBuf,
+    snare: snareBuf,
+    hihatClosed: chhBuf,
+    hihatOpen: ohhBuf,
+    perc: percBuf,
+  };
+}
+
+export class SoundEngine {
+  private ctx: AudioContext | null = null;
+  private mode: EngineMode = 'SAMPLE';
+  private sf2Synth: Sf2SynthLike | null = null;
+  private workletLoaded = false;
+
+  private toneFilter: BiquadFilterNode | null = null;
+  private chorusWet: GainNode | null = null;
+  private reverbWet: GainNode | null = null;
+  private fxInput: GainNode | null = null;
+  private trackGains: Record<TrackId, GainNode | null> = {
+    drums: null,
+    bass: null,
+    keys: null,
+  };
+  private drumSamples: Record<DrumLane, AudioBuffer> | null = null;
+
+  private fx: EffectsState = { reverb: 28, chorus: 22, tone: 76 };
+  private mixer: Record<TrackId, TrackMixerState> = {
+    drums: { volume: 88, muted: false, solo: false },
+    bass: { volume: 82, muted: false, solo: false },
+    keys: { volume: 78, muted: false, solo: false },
+  };
+  private bassPatch: BassPatchId = 'finger-bass';
+  private keysPatch: KeysPatchId = 'clean-guitar';
+
+  private sequenceConfig: SequenceConfig | null = null;
+  private sequence: GeneratedSequence | null = null;
+
+  private playing = false;
+  private schedulerTimer: ReturnType<typeof setInterval> | null = null;
+  private loopStartTime = 0;
+  private lastScheduledMs = -1;
+  private lastUiStepKey = '';
+  private activeTimeouts = new Set<ReturnType<typeof setTimeout>>();
+
+  private modeListeners = new Set<(mode: EngineMode) => void>();
+  private stepListeners = new Set<(bar: number, step: number) => void>();
+
+  getMode(): EngineMode {
+    return this.mode;
+  }
+
+  private setMode(next: EngineMode): void {
+    if (this.mode === next) return;
+    this.mode = next;
+    for (const cb of this.modeListeners) cb(next);
+  }
+
+  onModeChange(cb: (mode: EngineMode) => void): () => void {
+    this.modeListeners.add(cb);
+    return () => this.modeListeners.delete(cb);
+  }
+
+  onStepChange(cb: (bar: number, step: number) => void): () => void {
+    this.stepListeners.add(cb);
+    return () => this.stepListeners.delete(cb);
+  }
+
+  isPlaying(): boolean {
+    return this.playing;
+  }
+
+  async ensureAudioReady(): Promise<void> {
+    if (typeof window === 'undefined') {
+      this.setMode('SYNTH');
+      return;
+    }
+
+    if (!this.ctx) {
+      const AudioCtor =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext })
+          .webkitAudioContext;
+      if (!AudioCtor) {
+        this.setMode('SYNTH');
+        return;
+      }
+      this.ctx = new AudioCtor();
+      this.setupAudioGraph(this.ctx);
+    }
+
+    if (this.ctx.state === 'suspended') {
+      await this.ctx.resume();
+    }
+  }
+
+  private setupAudioGraph(ctx: AudioContext): void {
+    const fxInput = ctx.createGain();
+    fxInput.gain.value = 1;
+
+    const toneFilter = ctx.createBiquadFilter();
+    toneFilter.type = 'lowpass';
+    toneFilter.Q.value = 0.85;
+
+    // Subtle stereo chorus via modulated delay
+    const chorusDelay = ctx.createDelay(0.1);
+    chorusDelay.delayTime.value = 0.018;
+    const chorusLfo = ctx.createOscillator();
+    chorusLfo.type = 'sine';
+    chorusLfo.frequency.value = 1.15;
+    const chorusLfoDepth = ctx.createGain();
+    chorusLfoDepth.gain.value = 0.0045;
+    chorusLfo.connect(chorusLfoDepth);
+    chorusLfoDepth.connect(chorusDelay.delayTime);
+    chorusLfo.start();
+
+    const chorusWet = ctx.createGain();
+
+    // Procedural plate reverb
+    const reverbConvolver = ctx.createConvolver();
+    reverbConvolver.buffer = createReverbImpulse(ctx);
+    const reverbWet = ctx.createGain();
+
+    const masterGain = ctx.createGain();
+    masterGain.gain.value = 0.85;
+
+    // Routing: fxInput -> toneFilter -> (dry + chorus + reverb) -> masterGain -> destination
+    fxInput.connect(toneFilter);
+    toneFilter.connect(masterGain);
+
+    toneFilter.connect(chorusDelay);
+    chorusDelay.connect(chorusWet);
+    chorusWet.connect(masterGain);
+
+    toneFilter.connect(reverbConvolver);
+    reverbConvolver.connect(reverbWet);
+    reverbWet.connect(masterGain);
+
+    masterGain.connect(ctx.destination);
+
+    this.fxInput = fxInput;
+    this.toneFilter = toneFilter;
+    this.chorusWet = chorusWet;
+    this.reverbWet = reverbWet;
+
+    (['drums', 'bass', 'keys'] as TrackId[]).forEach((track) => {
+      const g = ctx.createGain();
+      g.connect(fxInput);
+      this.trackGains[track] = g;
+    });
+
+    try {
+      this.drumSamples = buildDrumSamples(ctx);
+      if (!this.sf2Synth) this.setMode('SAMPLE');
+    } catch {
+      if (!this.sf2Synth) this.setMode('SYNTH');
+    }
+
+    this.applyEffects();
+    this.applyMixer();
+  }
+
+  setEffects(fx: EffectsState): void {
+    this.fx = {
+      reverb: clamp(fx.reverb, 0, 100),
+      chorus: clamp(fx.chorus, 0, 100),
+      tone: clamp(fx.tone, 0, 100),
+    };
+    this.applyEffects();
+  }
+
+  private applyEffects(): void {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (this.toneFilter) {
+      // Logarithmic cutoff 400 Hz -> 18,000 Hz
+      const norm = this.fx.tone / 100;
+      const freq = 400 * Math.pow(45, norm);
+      this.toneFilter.frequency.setTargetAtTime(freq, now, 0.02);
+    }
+    if (this.reverbWet) {
+      this.reverbWet.gain.setTargetAtTime((this.fx.reverb / 100) * 0.55, now, 0.02);
+    }
+    if (this.chorusWet) {
+      this.chorusWet.gain.setTargetAtTime((this.fx.chorus / 100) * 0.45, now, 0.02);
+    }
+  }
+
+  setMixer(mixer: Record<TrackId, TrackMixerState>): void {
+    this.mixer = mixer;
+    this.applyMixer();
+  }
+
+  private applyMixer(): void {
+    (['drums', 'bass', 'keys'] as TrackId[]).forEach((track) => {
+      const audible = isTrackAudible(track, this.mixer);
+      const gainVal = audible ? clamp(this.mixer[track].volume, 0, 100) / 100 : 0;
+      const node = this.trackGains[track];
+      if (node && this.ctx) {
+        node.gain.setTargetAtTime(gainVal, this.ctx.currentTime, 0.015);
+      }
+      if (this.sf2Synth) {
+        const ch = track === 'drums' ? 9 : track === 'bass' ? 0 : 1;
+        this.sf2Synth.controllerChange(ch, 7, Math.round(gainVal * 127));
+      }
+    });
+  }
+
+  setPatches(bassPatch: BassPatchId, keysPatch: KeysPatchId): void {
+    this.bassPatch = bassPatch;
+    this.keysPatch = keysPatch;
+    if (this.sf2Synth) {
+      this.sf2Synth.programChange(0, getBassPatchMeta(bassPatch).gmProgram);
+      this.sf2Synth.programChange(1, getKeysPatchMeta(keysPatch).gmProgram);
+    }
+  }
+
+  setSequenceConfig(config: SequenceConfig): void {
+    this.sequenceConfig = config;
+    this.sequence = buildPatternSequence(config);
+  }
+
+  async loadSoundFontBuffer(buffer: ArrayBuffer, _name: string): Promise<void> {
+    await this.ensureAudioReady();
+    if (!this.ctx || !this.fxInput) {
+      throw new Error('AudioContext is not available for SF2 loading.');
+    }
+
+    if (!this.ctx.audioWorklet) {
+      throw new Error('AudioWorklet is not supported in this browser.');
+    }
+
+    if (!this.workletLoaded) {
+      await this.ctx.audioWorklet.addModule('/spessasynth_processor.min.js');
+      this.workletLoaded = true;
+    }
+
+    const { WorkletSynthesizer } = await import('spessasynth_lib');
+
+    if (this.sf2Synth) {
+      try {
+        this.sf2Synth.stopAll(true);
+        this.sf2Synth.disconnect();
+        this.sf2Synth.destroy();
+      } catch {
+        // ignore cleanup errors
+      }
+      this.sf2Synth = null;
+    }
+
+    const synth = new WorkletSynthesizer(this.ctx) as unknown as Sf2SynthLike;
+    await synth.soundBankManager.addSoundBank(buffer.slice(0), 'main');
+    await synth.isReady;
+    synth.connect(this.fxInput);
+
+    synth.programChange(0, getBassPatchMeta(this.bassPatch).gmProgram);
+    synth.programChange(1, getKeysPatchMeta(this.keysPatch).gmProgram);
+
+    this.sf2Synth = synth;
+    this.setMode('SF2');
+    this.applyMixer();
+  }
+
+  async unloadSoundFont(): Promise<void> {
+    if (this.sf2Synth) {
+      try {
+        this.sf2Synth.stopAll(true);
+        this.sf2Synth.disconnect();
+        this.sf2Synth.destroy();
+      } catch {
+        // ignore cleanup errors
+      }
+      this.sf2Synth = null;
+    }
+    this.setMode(this.drumSamples ? 'SAMPLE' : 'SYNTH');
+  }
+
+  async previewDrumHit(lane: DrumLane, velocity = 96): Promise<void> {
+    await this.ensureAudioReady();
+    if (!this.ctx) return;
+    const velNorm = clamp(velocity, 1, 127) / 127;
+    if (this.sf2Synth) {
+      const note = DRUM_NOTE_MAP[lane];
+      this.sf2Synth.noteOn(9, note, Math.round(velocity));
+      const t = setTimeout(() => {
+        this.sf2Synth?.noteOff(9, note);
+        this.activeTimeouts.delete(t);
+      }, 140);
+      this.activeTimeouts.add(t);
+      return;
+    }
+    this.triggerDrumSample(lane, this.ctx.currentTime, velNorm);
+  }
+
+  async play(): Promise<void> {
+    await this.ensureAudioReady();
+    if (this.playing) return;
+
+    if (this.sequenceConfig) {
+      this.sequence = buildPatternSequence(this.sequenceConfig);
+    }
+
+    this.playing = true;
+    this.lastScheduledMs = -1;
+    this.lastUiStepKey = '';
+
+    if (!this.ctx) {
+      // Headless / test environment graceful fallback
+      return;
+    }
+
+    this.loopStartTime = this.ctx.currentTime + 0.04;
+    this.schedulerTimer = setInterval(() => this.schedulerTick(), 25);
+  }
+
+  stop(): void {
+    this.playing = false;
+    if (this.schedulerTimer) {
+      clearInterval(this.schedulerTimer);
+      this.schedulerTimer = null;
+    }
+    for (const t of this.activeTimeouts) clearTimeout(t);
+    this.activeTimeouts.clear();
+    if (this.sf2Synth) {
+      try {
+        this.sf2Synth.stopAll(true);
+      } catch {
+        // ignore
+      }
+    }
+    this.lastScheduledMs = -1;
+    this.lastUiStepKey = '';
+  }
+
+  private schedulerTick(): void {
+    if (!this.playing || !this.ctx || !this.sequence || this.sequence.totalMs <= 0) {
+      return;
+    }
+
+    const totalMs = this.sequence.totalMs;
+    const nowSec = this.ctx.currentTime;
+    const elapsedMs = (nowSec - this.loopStartTime) * 1000;
+    const lookaheadMs = 120;
+
+    // Loop wrap
+    if (elapsedMs >= totalMs) {
+      const loops = Math.floor(elapsedMs / totalMs);
+      this.loopStartTime += (loops * totalMs) / 1000;
+      this.lastScheduledMs = -1;
+    }
+
+    const posMs = (nowSec - this.loopStartTime) * 1000;
+    const windowEndMs = posMs + lookaheadMs;
+
+    // Emit UI step playhead update
+    if (posMs >= 0 && this.sequenceConfig) {
+      const barMs = totalMs / this.sequenceConfig.bars;
+      const bar = Math.floor(posMs / barMs) % this.sequenceConfig.bars;
+      const stepMs = barMs / this.sequence.stepsPerBar;
+      const step = Math.floor((posMs % barMs) / stepMs) % this.sequence.stepsPerBar;
+      const key = `${bar}:${step}`;
+      if (key !== this.lastUiStepKey) {
+        this.lastUiStepKey = key;
+        for (const cb of this.stepListeners) cb(bar, step);
+      }
+    }
+
+    for (const ev of this.sequence.events) {
+      if (ev.startMs > this.lastScheduledMs && ev.startMs <= windowEndMs) {
+        const whenSec = Math.max(nowSec, this.loopStartTime + ev.startMs / 1000);
+        this.triggerEvent(ev, whenSec);
+      }
+    }
+
+    this.lastScheduledMs = windowEndMs;
+  }
+
+  private triggerEvent(ev: ScheduledNoteEvent, whenSec: number): void {
+    if (!this.ctx) return;
+
+    if (this.sf2Synth) {
+      const delayMs = Math.max(0, (whenSec - this.ctx.currentTime) * 1000);
+      const durMs = Math.max(40, ev.durationMs);
+      const onTimer = setTimeout(() => {
+        this.sf2Synth?.noteOn(ev.channel, ev.midiNote, ev.velocity);
+        this.activeTimeouts.delete(onTimer);
+      }, delayMs);
+      const offTimer = setTimeout(() => {
+        this.sf2Synth?.noteOff(ev.channel, ev.midiNote);
+        this.activeTimeouts.delete(offTimer);
+      }, delayMs + durMs);
+      this.activeTimeouts.add(onTimer);
+      this.activeTimeouts.add(offTimer);
+      return;
+    }
+
+    const velNorm = clamp(ev.velocity, 1, 127) / 127;
+    if (ev.track === 'drums') {
+      this.triggerDrumSample(ev.role as DrumLane, whenSec, velNorm);
+    } else if (ev.track === 'bass') {
+      this.triggerBassVoice(ev.midiNote, whenSec, ev.durationMs / 1000, velNorm);
+    } else {
+      this.triggerKeysVoice(ev.midiNote, whenSec, ev.durationMs / 1000, velNorm);
+    }
+  }
+
+  private triggerDrumSample(lane: DrumLane, whenSec: number, velNorm: number): void {
+    if (!this.ctx || !this.trackGains.drums) return;
+
+    if (this.drumSamples?.[lane]) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.drumSamples[lane];
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(velNorm * (lane === 'kick' ? 0.95 : 0.72), whenSec);
+      src.connect(g);
+      g.connect(this.trackGains.drums);
+      src.start(whenSec);
+      return;
+    }
+
+    // Pure synth fallback
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = lane === 'kick' ? 'sine' : 'triangle';
+    const f = lane === 'kick' ? 110 : lane === 'snare' ? 220 : 1200;
+    osc.frequency.setValueAtTime(f, whenSec);
+    if (lane === 'kick') {
+      osc.frequency.exponentialRampToValueAtTime(42, whenSec + 0.14);
+    }
+    g.gain.setValueAtTime(velNorm * 0.5, whenSec);
+    g.gain.exponentialRampToValueAtTime(0.001, whenSec + 0.16);
+    osc.connect(g);
+    g.connect(this.trackGains.drums);
+    osc.start(whenSec);
+    osc.stop(whenSec + 0.18);
+  }
+
+  private triggerBassVoice(
+    midiNote: number,
+    whenSec: number,
+    durationSec: number,
+    velNorm: number
+  ): void {
+    if (!this.ctx || !this.trackGains.bass) return;
+    const freq = midiToFreq(midiNote);
+    const osc = this.ctx.createOscillator();
+    const filter = this.ctx.createBiquadFilter();
+    const gain = this.ctx.createGain();
+
+    filter.type = 'lowpass';
+    if (this.bassPatch === 'analog-sub') {
+      osc.type = 'sine';
+      filter.frequency.setValueAtTime(280, whenSec);
+    } else if (this.bassPatch === 'indie-pick') {
+      osc.type = 'sawtooth';
+      filter.frequency.setValueAtTime(1100, whenSec);
+      filter.frequency.exponentialRampToValueAtTime(340, whenSec + 0.18);
+    } else if (this.bassPatch === 'upright-bass') {
+      osc.type = 'triangle';
+      filter.frequency.setValueAtTime(520, whenSec);
+      filter.frequency.exponentialRampToValueAtTime(220, whenSec + 0.25);
+    } else {
+      // finger-bass
+      osc.type = 'triangle';
+      filter.frequency.setValueAtTime(760, whenSec);
+      filter.frequency.exponentialRampToValueAtTime(260, whenSec + 0.22);
+    }
+
+    osc.frequency.setValueAtTime(freq, whenSec);
+    const dur = Math.max(0.09, durationSec);
+    gain.gain.setValueAtTime(0.0001, whenSec);
+    gain.gain.linearRampToValueAtTime(velNorm * 0.58, whenSec + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.001, whenSec + dur + 0.08);
+
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.trackGains.bass);
+    osc.start(whenSec);
+    osc.stop(whenSec + dur + 0.12);
+  }
+
+  private triggerKeysVoice(
+    midiNote: number,
+    whenSec: number,
+    durationSec: number,
+    velNorm: number
+  ): void {
+    if (!this.ctx || !this.trackGains.keys) return;
+    const freq = midiToFreq(midiNote);
+    const osc = this.ctx.createOscillator();
+    const filter = this.ctx.createBiquadFilter();
+    const gain = this.ctx.createGain();
+    filter.type = 'lowpass';
+
+    let attack = 0.015;
+    let release = 0.25;
+    let peak = velNorm * 0.2;
+
+    switch (this.keysPatch) {
+      case 'dream-pad':
+        osc.type = 'sawtooth';
+        filter.frequency.setValueAtTime(1400, whenSec);
+        attack = 0.12;
+        release = 0.55;
+        peak = velNorm * 0.11;
+        break;
+      case 'rhodes-ep':
+        osc.type = 'sine';
+        filter.frequency.setValueAtTime(2400, whenSec);
+        attack = 0.01;
+        release = 0.35;
+        peak = velNorm * 0.24;
+        break;
+      case 'grand-piano':
+        osc.type = 'triangle';
+        filter.frequency.setValueAtTime(3200, whenSec);
+        filter.frequency.exponentialRampToValueAtTime(1100, whenSec + durationSec);
+        attack = 0.006;
+        release = 0.3;
+        peak = velNorm * 0.22;
+        break;
+      case 'clean-guitar':
+        osc.type = 'triangle';
+        filter.frequency.setValueAtTime(2800, whenSec);
+        filter.frequency.exponentialRampToValueAtTime(950, whenSec + durationSec * 0.8);
+        attack = 0.004;
+        release = 0.24;
+        peak = velNorm * 0.22;
+        break;
+      case 'jazz-guitar':
+        osc.type = 'sine';
+        filter.frequency.setValueAtTime(1500, whenSec);
+        attack = 0.008;
+        release = 0.28;
+        peak = velNorm * 0.24;
+        break;
+      case 'tape-organ':
+        osc.type = 'square';
+        filter.frequency.setValueAtTime(1250, whenSec);
+        attack = 0.012;
+        release = 0.15;
+        peak = velNorm * 0.09;
+        break;
+    }
+
+    const dur = Math.max(0.1, durationSec);
+    osc.frequency.setValueAtTime(freq, whenSec);
+    gain.gain.setValueAtTime(0.0001, whenSec);
+    gain.gain.linearRampToValueAtTime(peak, whenSec + attack);
+    gain.gain.exponentialRampToValueAtTime(0.0008, whenSec + dur + release);
+
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.trackGains.keys);
+    osc.start(whenSec);
+    osc.stop(whenSec + dur + release + 0.05);
+  }
+}

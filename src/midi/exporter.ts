@@ -1,0 +1,189 @@
+import {
+  getBassPatchMeta,
+  getKeysPatchMeta,
+  PPQN,
+  TIME_SIGNATURE_META_BYTES,
+} from '../data/styleDna';
+import {
+  buildPatternSequence,
+  SequenceConfig,
+  TrackId,
+} from './patternEngine';
+
+interface RawMidiEvent {
+  tick: number;
+  priority: number; // lower sorts first at same tick
+  bytes: number[];
+}
+
+export function writeVarLen(value: number): number[] {
+  let v = Math.max(0, Math.floor(value));
+  const buffer = [v & 0x7f];
+  v >>= 7;
+  while (v > 0) {
+    buffer.push((v & 0x7f) | 0x80);
+    v >>= 7;
+  }
+  buffer.reverse();
+  return buffer;
+}
+
+function writeUint16BE(value: number): number[] {
+  return [(value >> 8) & 0xff, value & 0xff];
+}
+
+function writeUint32BE(value: number): number[] {
+  return [
+    (value >> 24) & 0xff,
+    (value >> 16) & 0xff,
+    (value >> 8) & 0xff,
+    value & 0xff,
+  ];
+}
+
+function textBytes(str: string): number[] {
+  return Array.from(str).map((ch) => ch.charCodeAt(0) & 0x7f);
+}
+
+function metaEvent(type: number, data: readonly number[]): number[] {
+  return [0xff, type, ...writeVarLen(data.length), ...data];
+}
+
+function buildTrackChunk(rawEvents: RawMidiEvent[]): number[] {
+  const sorted = [...rawEvents].sort(
+    (a, b) => a.tick - b.tick || a.priority - b.priority
+  );
+  const trackData: number[] = [];
+  let prevTick = 0;
+
+  for (const ev of sorted) {
+    const tick = Math.max(prevTick, Math.round(ev.tick));
+    const delta = tick - prevTick;
+    prevTick = tick;
+    trackData.push(...writeVarLen(delta), ...ev.bytes);
+  }
+
+  // End of Track meta event
+  trackData.push(0x00, 0xff, 0x2f, 0x00);
+
+  return [
+    0x4d, 0x54, 0x72, 0x6b, // "MTrk"
+    ...writeUint32BE(trackData.length),
+    ...trackData,
+  ];
+}
+
+function buildTrackEvents(
+  trackId: TrackId,
+  trackName: string,
+  channel: number,
+  gmProgram: number,
+  sequenceEvents: ReturnType<typeof buildPatternSequence>['events']
+): RawMidiEvent[] {
+  const out: RawMidiEvent[] = [
+    { tick: 0, priority: 0, bytes: metaEvent(0x03, textBytes(trackName)) },
+    { tick: 0, priority: 1, bytes: [0xc0 | (channel & 0x0f), gmProgram & 0x7f] },
+  ];
+
+  for (const ev of sequenceEvents) {
+    if (ev.track !== trackId) continue;
+    const note = ev.midiNote & 0x7f;
+    const vel = Math.max(1, Math.min(127, Math.round(ev.velocity)));
+    out.push({
+      tick: ev.startTick,
+      priority: 3,
+      bytes: [0x90 | (channel & 0x0f), note, vel],
+    });
+    out.push({
+      tick: ev.startTick + Math.max(1, ev.durationTicks),
+      priority: 2,
+      bytes: [0x80 | (channel & 0x0f), note, 0],
+    });
+  }
+
+  return out;
+}
+
+/**
+ * Exports multitrack Standard MIDI File (SMF Type 1) bytes with exact
+ * Time Signature Meta Event, Tempo Meta Event, GM Program Changes, and
+ * humanized note tick offsets & velocities matching live audio playback.
+ */
+export function exportMidiBytes(config: SequenceConfig): Uint8Array {
+  const ppqn = config.ppqn ?? PPQN;
+  const sequence = buildPatternSequence({ ...config, ppqn });
+  const microsecondsPerQuarter = Math.round(60_000_000 / Math.max(40, Math.min(240, config.bpm)));
+
+  // Track 0: Conductor (Name, Time Signature, Tempo)
+  const conductorEvents: RawMidiEvent[] = [
+    {
+      tick: 0,
+      priority: 0,
+      bytes: metaEvent(0x03, textBytes('MIDI Blender Studio')),
+    },
+    {
+      tick: 0,
+      priority: 1,
+      bytes: [...TIME_SIGNATURE_META_BYTES[config.timeSig]],
+    },
+    {
+      tick: 0,
+      priority: 2,
+      bytes: [
+        0xff,
+        0x51,
+        0x03,
+        (microsecondsPerQuarter >> 16) & 0xff,
+        (microsecondsPerQuarter >> 8) & 0xff,
+        microsecondsPerQuarter & 0xff,
+      ],
+    },
+  ];
+
+  const bassMeta = getBassPatchMeta(config.bassPatch);
+  const keysMeta = getKeysPatchMeta(config.keysPatch);
+
+  const track0 = buildTrackChunk(conductorEvents);
+  const track1 = buildTrackChunk(
+    buildTrackEvents('drums', 'DRUMS', 9, 0, sequence.events)
+  );
+  const track2 = buildTrackChunk(
+    buildTrackEvents('bass', 'BASS', 0, bassMeta.gmProgram, sequence.events)
+  );
+  const track3 = buildTrackChunk(
+    buildTrackEvents('keys', 'KEYS/GUITAR', 1, keysMeta.gmProgram, sequence.events)
+  );
+
+  // Header chunk: MThd, length=6, format=1 (SMF Type 1), ntrks=4, division=PPQN
+  const header = [
+    0x4d, 0x54, 0x68, 0x64, // "MThd"
+    ...writeUint32BE(6),
+    ...writeUint16BE(1),
+    ...writeUint16BE(4),
+    ...writeUint16BE(ppqn),
+  ];
+
+  return new Uint8Array([...header, ...track0, ...track1, ...track2, ...track3]);
+}
+
+export function downloadMidiFile(config: SequenceConfig, filename?: string): string {
+  const bytes = exportMidiBytes(config);
+  const sigSlug = config.timeSig.replace('/', '-');
+  const safeName =
+    filename ??
+    `midi-blender-${sigSlug}-${config.key}-${config.bpm}bpm-${config.bars}bars.mid`;
+
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const blob = new Blob([copy.buffer], { type: 'audio/midi' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = safeName;
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return safeName;
+}
