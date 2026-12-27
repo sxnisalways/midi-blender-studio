@@ -73,6 +73,58 @@ function buildTrackChunk(rawEvents: RawMidiEvent[]): number[] {
   ];
 }
 
+function buildConductorChunk(config: SequenceConfig, label = 'MIDI Blender Studio'): number[] {
+  const microsecondsPerQuarter = Math.round(
+    60_000_000 / Math.max(40, Math.min(240, config.bpm))
+  );
+  const conductorEvents: RawMidiEvent[] = [
+    {
+      tick: 0,
+      priority: 0,
+      bytes: metaEvent(0x03, textBytes(label)),
+    },
+    {
+      tick: 0,
+      priority: 1,
+      bytes: [...TIME_SIGNATURE_META_BYTES[config.timeSig]],
+    },
+    {
+      tick: 0,
+      priority: 2,
+      bytes: [
+        0xff,
+        0x51,
+        0x03,
+        (microsecondsPerQuarter >> 16) & 0xff,
+        (microsecondsPerQuarter >> 8) & 0xff,
+        microsecondsPerQuarter & 0xff,
+      ],
+    },
+  ];
+  return buildTrackChunk(conductorEvents);
+}
+
+function getTrackExportMeta(
+  track: TrackId,
+  config: SequenceConfig
+): { name: string; channel: number; gmProgram: number } {
+  if (track === 'drums') {
+    return { name: 'DRUMS', channel: 9, gmProgram: 0 };
+  }
+  if (track === 'bass') {
+    return {
+      name: 'BASS',
+      channel: 0,
+      gmProgram: getBassPatchMeta(config.bassPatch).gmProgram,
+    };
+  }
+  return {
+    name: 'KEYS/GUITAR',
+    channel: 1,
+    gmProgram: getKeysPatchMeta(config.keysPatch).gmProgram,
+  };
+}
+
 function buildTrackEvents(
   trackId: TrackId,
   trackName: string,
@@ -104,6 +156,22 @@ function buildTrackEvents(
   return out;
 }
 
+function triggerBlobDownload(bytes: Uint8Array, safeName: string): string {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const blob = new Blob([copy.buffer], { type: 'audio/midi' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = safeName;
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return safeName;
+}
+
 /**
  * Exports multitrack Standard MIDI File (SMF Type 1) bytes with exact
  * Time Signature Meta Event, Tempo Meta Event, GM Program Changes, and
@@ -112,46 +180,20 @@ function buildTrackEvents(
 export function exportMidiBytes(config: SequenceConfig): Uint8Array {
   const ppqn = config.ppqn ?? PPQN;
   const sequence = buildPatternSequence({ ...config, ppqn });
-  const microsecondsPerQuarter = Math.round(60_000_000 / Math.max(40, Math.min(240, config.bpm)));
 
-  // Track 0: Conductor (Name, Time Signature, Tempo)
-  const conductorEvents: RawMidiEvent[] = [
-    {
-      tick: 0,
-      priority: 0,
-      bytes: metaEvent(0x03, textBytes('MIDI Blender Studio')),
-    },
-    {
-      tick: 0,
-      priority: 1,
-      bytes: [...TIME_SIGNATURE_META_BYTES[config.timeSig]],
-    },
-    {
-      tick: 0,
-      priority: 2,
-      bytes: [
-        0xff,
-        0x51,
-        0x03,
-        (microsecondsPerQuarter >> 16) & 0xff,
-        (microsecondsPerQuarter >> 8) & 0xff,
-        microsecondsPerQuarter & 0xff,
-      ],
-    },
-  ];
+  const track0 = buildConductorChunk(config, 'MIDI Blender Studio');
+  const drumsMeta = getTrackExportMeta('drums', config);
+  const bassMeta = getTrackExportMeta('bass', config);
+  const keysMeta = getTrackExportMeta('keys', config);
 
-  const bassMeta = getBassPatchMeta(config.bassPatch);
-  const keysMeta = getKeysPatchMeta(config.keysPatch);
-
-  const track0 = buildTrackChunk(conductorEvents);
   const track1 = buildTrackChunk(
-    buildTrackEvents('drums', 'DRUMS', 9, 0, sequence.events)
+    buildTrackEvents('drums', drumsMeta.name, drumsMeta.channel, drumsMeta.gmProgram, sequence.events)
   );
   const track2 = buildTrackChunk(
-    buildTrackEvents('bass', 'BASS', 0, bassMeta.gmProgram, sequence.events)
+    buildTrackEvents('bass', bassMeta.name, bassMeta.channel, bassMeta.gmProgram, sequence.events)
   );
   const track3 = buildTrackChunk(
-    buildTrackEvents('keys', 'KEYS/GUITAR', 1, keysMeta.gmProgram, sequence.events)
+    buildTrackEvents('keys', keysMeta.name, keysMeta.channel, keysMeta.gmProgram, sequence.events)
   );
 
   // Header chunk: MThd, length=6, format=1 (SMF Type 1), ntrks=4, division=PPQN
@@ -166,24 +208,58 @@ export function exportMidiBytes(config: SequenceConfig): Uint8Array {
   return new Uint8Array([...header, ...track0, ...track1, ...track2, ...track3]);
 }
 
+/**
+ * Exports a single-track SMF Type 1 .mid file (Conductor + 1 target track only).
+ * Forces the target track audible even if muted in the live mixer.
+ */
+export function exportSingleTrackMidiBytes(
+  config: SequenceConfig,
+  track: TrackId
+): Uint8Array {
+  const ppqn = config.ppqn ?? PPQN;
+  const isolatedMixer = {
+    drums: { volume: config.mixer?.drums?.volume ?? 88, muted: track !== 'drums', solo: false },
+    bass: { volume: config.mixer?.bass?.volume ?? 82, muted: track !== 'bass', solo: false },
+    keys: { volume: config.mixer?.keys?.volume ?? 78, muted: track !== 'keys', solo: false },
+  };
+  const sequence = buildPatternSequence({ ...config, ppqn, mixer: isolatedMixer });
+  const meta = getTrackExportMeta(track, config);
+
+  const track0 = buildConductorChunk(config, `MIDI Blender Studio - ${meta.name}`);
+  const track1 = buildTrackChunk(
+    buildTrackEvents(track, meta.name, meta.channel, meta.gmProgram, sequence.events)
+  );
+
+  // Header chunk: MThd, length=6, format=1 (SMF Type 1), ntrks=2, division=PPQN
+  const header = [
+    0x4d, 0x54, 0x68, 0x64, // "MThd"
+    ...writeUint32BE(6),
+    ...writeUint16BE(1),
+    ...writeUint16BE(2),
+    ...writeUint16BE(ppqn),
+  ];
+
+  return new Uint8Array([...header, ...track0, ...track1]);
+}
+
 export function downloadMidiFile(config: SequenceConfig, filename?: string): string {
   const bytes = exportMidiBytes(config);
   const sigSlug = config.timeSig.replace('/', '-');
   const safeName =
     filename ??
     `midi-blender-${sigSlug}-${config.key}-${config.bpm}bpm-${config.bars}bars.mid`;
+  return triggerBlobDownload(bytes, safeName);
+}
 
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  const blob = new Blob([copy.buffer], { type: 'audio/midi' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = safeName;
-  a.style.display = 'none';
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-  return safeName;
+export function downloadTrackMidiFile(
+  config: SequenceConfig,
+  track: TrackId,
+  filename?: string
+): string {
+  const bytes = exportSingleTrackMidiBytes(config, track);
+  const sigSlug = config.timeSig.replace('/', '-');
+  const safeName =
+    filename ??
+    `midi-blender-${track}-${sigSlug}-${config.key}-${config.bpm}bpm-${config.bars}bars.mid`;
+  return triggerBlobDownload(bytes, safeName);
 }

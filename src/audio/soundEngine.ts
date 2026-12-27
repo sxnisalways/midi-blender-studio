@@ -61,7 +61,9 @@ function createReverbImpulse(ctx: AudioContext, durationSec = 2.1, decay = 2.8):
   return impulse;
 }
 
-function buildDrumSamples(ctx: AudioContext): Record<DrumLane, AudioBuffer> {
+type DrumSampleKey = DrumLane | 'tomMid' | 'tomLow' | 'crash';
+
+function buildDrumSamples(ctx: AudioContext): Record<DrumSampleKey, AudioBuffer> {
   const sr = ctx.sampleRate;
 
   // Punchy acoustic/indie kick
@@ -124,12 +126,50 @@ function buildDrumSamples(ctx: AudioContext): Record<DrumLane, AudioBuffer> {
     perc[i] = (ping + clap) * 0.8;
   }
 
+  // Mid tom (MIDI 47)
+  const tomMidBuf = ctx.createBuffer(1, Math.floor(sr * 0.32), sr);
+  const tomMid = tomMidBuf.getChannelData(0);
+  let tmPhase = 0;
+  for (let i = 0; i < tomMid.length; i++) {
+    const t = i / sr;
+    const freq = 122 + 95 * Math.exp(-t * 20);
+    tmPhase += (2 * Math.PI * freq) / sr;
+    tomMid[i] = Math.tanh(Math.sin(tmPhase) * Math.exp(-t * 10.5) * 1.25) * 0.78;
+  }
+
+  // Low floor tom (MIDI 45)
+  const tomLowBuf = ctx.createBuffer(1, Math.floor(sr * 0.38), sr);
+  const tomLow = tomLowBuf.getChannelData(0);
+  let tlPhase = 0;
+  for (let i = 0; i < tomLow.length; i++) {
+    const t = i / sr;
+    const freq = 86 + 72 * Math.exp(-t * 18);
+    tlPhase += (2 * Math.PI * freq) / sr;
+    tomLow[i] = Math.tanh(Math.sin(tlPhase) * Math.exp(-t * 8.5) * 1.25) * 0.82;
+  }
+
+  // Warm wash crash cymbal (MIDI 49)
+  const crashBuf = ctx.createBuffer(1, Math.floor(sr * 0.95), sr);
+  const crash = crashBuf.getChannelData(0);
+  prevNoise = 0;
+  for (let i = 0; i < crash.length; i++) {
+    const t = i / sr;
+    const raw = Math.random() * 2 - 1;
+    const hp = raw - prevNoise * 0.78;
+    prevNoise = raw;
+    const shimmer = Math.sin(2 * Math.PI * 5200 * t) * 0.08 + Math.sin(2 * Math.PI * 7350 * t) * 0.06;
+    crash[i] = (hp * 0.55 + shimmer) * Math.exp(-t * 3.4) * 0.5;
+  }
+
   return {
     kick: kickBuf,
     snare: snareBuf,
     hihatClosed: chhBuf,
     hihatOpen: ohhBuf,
     perc: percBuf,
+    tomMid: tomMidBuf,
+    tomLow: tomLowBuf,
+    crash: crashBuf,
   };
 }
 
@@ -148,7 +188,7 @@ export class SoundEngine {
     bass: null,
     keys: null,
   };
-  private drumSamples: Record<DrumLane, AudioBuffer> | null = null;
+  private drumSamples: Record<DrumSampleKey, AudioBuffer> | null = null;
 
   private fx: EffectsState = { reverb: 28, chorus: 22, tone: 76 };
   private mixer: Record<TrackId, TrackMixerState> = {
@@ -458,6 +498,22 @@ export class SoundEngine {
     this.lastUiStepKey = '';
   }
 
+  rewind(): void {
+    this.lastScheduledMs = -1;
+    this.lastUiStepKey = '';
+    if (this.ctx && this.playing) {
+      this.loopStartTime = this.ctx.currentTime + 0.02;
+    }
+    if (this.sf2Synth && this.playing) {
+      try {
+        this.sf2Synth.stopAll(true);
+      } catch {
+        // ignore
+      }
+    }
+    for (const cb of this.stepListeners) cb(0, 0);
+  }
+
   private schedulerTick(): void {
     if (!this.playing || !this.ctx || !this.sequence || this.sequence.totalMs <= 0) {
       return;
@@ -522,7 +578,7 @@ export class SoundEngine {
 
     const velNorm = clamp(ev.velocity, 1, 127) / 127;
     if (ev.track === 'drums') {
-      this.triggerDrumSample(ev.role as DrumLane, whenSec, velNorm);
+      this.triggerDrumSample(ev.role as DrumLane, whenSec, velNorm, ev.midiNote);
     } else if (ev.track === 'bass') {
       this.triggerBassVoice(ev.midiNote, whenSec, ev.durationMs / 1000, velNorm);
     } else {
@@ -530,14 +586,27 @@ export class SoundEngine {
     }
   }
 
-  private triggerDrumSample(lane: DrumLane, whenSec: number, velNorm: number): void {
+  private resolveDrumSampleKey(lane: DrumLane, midiNote?: number): DrumSampleKey {
+    if (midiNote === 47) return 'tomMid';
+    if (midiNote === 45) return 'tomLow';
+    if (midiNote === 49) return 'crash';
+    return lane;
+  }
+
+  private triggerDrumSample(
+    lane: DrumLane,
+    whenSec: number,
+    velNorm: number,
+    midiNote?: number
+  ): void {
     if (!this.ctx || !this.trackGains.drums) return;
 
-    if (this.drumSamples?.[lane]) {
+    const sampleKey = this.resolveDrumSampleKey(lane, midiNote);
+    if (this.drumSamples?.[sampleKey]) {
       const src = this.ctx.createBufferSource();
-      src.buffer = this.drumSamples[lane];
+      src.buffer = this.drumSamples[sampleKey];
       const g = this.ctx.createGain();
-      g.gain.setValueAtTime(velNorm * (lane === 'kick' ? 0.95 : 0.72), whenSec);
+      g.gain.setValueAtTime(velNorm * (sampleKey === 'kick' ? 0.95 : 0.72), whenSec);
       src.connect(g);
       g.connect(this.trackGains.drums);
       src.start(whenSec);

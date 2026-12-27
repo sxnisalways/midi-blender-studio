@@ -1,4 +1,4 @@
-import { LayoutGrid } from 'lucide-react';
+import { LayoutGrid, Sparkles } from 'lucide-react';
 import {
   DRUM_LANES,
   DrumLane,
@@ -12,29 +12,31 @@ interface DrumMatrixProps {
   pattern: DrumPattern;
   currentStep: number;
   isPlaying: boolean;
+  autoFill: boolean;
+  onToggleAutoFill: () => void;
   onTogglePad: (lane: DrumLane, stepIndex: number) => void;
 }
 
 const LANE_COLORS: Record<DrumLane, { active: string; accent: string }> = {
   kick: {
-    active: 'bg-[#7C3AED]/85 border-[#A78BFA]/70',
-    accent: 'bg-[#7C3AED] border-[#F8FAFC]/80 shadow-[0_0_12px_rgba(124,58,237,0.65)]',
+    active: 'bg-[#F59E0B]/75 border-[#FCD34D]/60',
+    accent: 'bg-[#F59E0B] border-[#F8FAFC]/85 shadow-[0_0_10px_rgba(245,158,11,0.55)]',
   },
   snare: {
-    active: 'bg-[#6366F1]/85 border-[#A5B4FC]/70',
-    accent: 'bg-[#6366F1] border-[#F8FAFC]/80 shadow-[0_0_12px_rgba(99,102,241,0.65)]',
+    active: 'bg-[#FB923C]/80 border-[#FDBA74]/60',
+    accent: 'bg-[#F97316] border-[#F8FAFC]/85 shadow-[0_0_10px_rgba(249,115,22,0.55)]',
   },
   hihatClosed: {
-    active: 'bg-[#22C55E]/75 border-[#86EFAC]/70',
-    accent: 'bg-[#22C55E] border-[#F8FAFC]/80 shadow-[0_0_12px_rgba(34,197,94,0.6)]',
+    active: 'bg-[#22C55E]/70 border-[#86EFAC]/60',
+    accent: 'bg-[#22C55E] border-[#F8FAFC]/85 shadow-[0_0_10px_rgba(34,197,94,0.5)]',
   },
   hihatOpen: {
-    active: 'bg-emerald-500/80 border-emerald-200/70',
-    accent: 'bg-emerald-400 border-[#F8FAFC]/80 shadow-[0_0_12px_rgba(52,211,153,0.6)]',
+    active: 'bg-[#38BDF8]/75 border-[#7DD3FC]/60',
+    accent: 'bg-[#38BDF8] border-[#F8FAFC]/85 shadow-[0_0_10px_rgba(56,189,248,0.5)]',
   },
   perc: {
-    active: 'bg-violet-400/80 border-violet-200/70',
-    accent: 'bg-violet-400 border-[#F8FAFC]/80 shadow-[0_0_12px_rgba(167,139,250,0.6)]',
+    active: 'bg-[#A855F7]/75 border-[#D8B4FE]/60',
+    accent: 'bg-[#A855F7] border-[#F8FAFC]/85 shadow-[0_0_10px_rgba(168,85,247,0.5)]',
   },
 };
 
@@ -56,35 +58,48 @@ export function DrumMatrix({
   pattern,
   currentStep,
   isPlaying,
+  autoFill,
+  onToggleAutoFill,
   onTogglePad,
 }: DrumMatrixProps) {
   const stepsPerBar = getStepsPerBar(timeSig);
   const stepIndices = Array.from({ length: stepsPerBar }, (_, i) => i);
 
   return (
-    <section
-      className="rounded-2xl border studio-border bg-[#0F172A] p-3 sm:p-4"
-      data-testid="drum-matrix"
-      data-steps={stepsPerBar}
-    >
-      <div className="mb-2.5 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <LayoutGrid className="h-4 w-4 text-[#22C55E]" />
-          <h2 className="text-xs font-semibold uppercase tracking-[0.14em] text-[#94A3B8]">
-            Drum Matrix
+    <div data-testid="drum-matrix" data-steps={stepsPerBar}>
+      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <LayoutGrid className="h-4 w-4 text-[#F59E0B]" />
+          <h2 className="text-xs font-semibold uppercase tracking-[0.14em] text-[#A1A1AA]">
+            Drum Editor
           </h2>
-          <span className="font-lcd rounded border studio-border bg-[#090C14] px-2 py-0.5 text-[10px] font-bold text-[#F8FAFC]">
+          <span className="font-lcd rounded border border-white/[0.09] bg-[#111214] px-2 py-0.5 text-[10px] font-bold text-[#FBBF24]">
             {timeSig} · {stepsPerBar} STEPS
           </span>
+          <span className="font-lcd hidden text-[10px] text-[#A1A1AA] sm:inline">
+            {timeSig === '6/8' ? '1-2-3 | 4-5-6' : '1 | 2 | 3 | 4'}
+          </span>
         </div>
-        <span className="font-lcd text-[10px] text-[#94A3B8]">
-          {timeSig === '6/8' ? '1-2-3 | 4-5-6' : '1 | 2 | 3 | 4'}
-        </span>
+
+        <button
+          type="button"
+          data-testid="auto-fill-toggle"
+          aria-pressed={autoFill}
+          onClick={onToggleAutoFill}
+          className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition active:scale-95 ${
+            autoFill
+              ? 'border-[#F59E0B]/70 bg-[#F59E0B]/20 text-[#FBBF24]'
+              : 'border-white/[0.09] bg-[#111214] text-[#A1A1AA] hover:text-white'
+          }`}
+        >
+          <Sparkles className="h-3.5 w-3.5" />
+          <span>Auto Fill Bar 4: {autoFill ? 'ON' : 'OFF'}</span>
+        </button>
       </div>
 
       {/* Step Ruler */}
       <div className="mb-1 flex items-center gap-1.5 sm:gap-2">
-        <div className="w-12 shrink-0 sm:w-14" />
+        <div className="w-11 shrink-0 sm:w-14" />
         <div
           className="grid flex-1 gap-1"
           style={{ gridTemplateColumns: `repeat(${stepsPerBar}, minmax(0, 1fr))` }}
@@ -101,7 +116,7 @@ export function DrumMatrix({
                     ? 'bg-[#22C55E] text-[#052E16]'
                     : isDownbeat
                       ? 'text-[#F8FAFC]'
-                      : 'text-[#64748B]'
+                      : 'text-[#71717A]'
                 } ${isBeatDivider(idx, timeSig) ? 'ml-0.5 sm:ml-1' : ''}`}
               >
                 {getStepLabel(idx, timeSig)}
@@ -118,7 +133,7 @@ export function DrumMatrix({
           const colors = LANE_COLORS[lane.id];
           return (
             <div key={lane.id} className="flex items-center gap-1.5 sm:gap-2">
-              <div className="font-lcd w-12 shrink-0 truncate text-[11px] font-bold tracking-wider text-[#CBD5E1] sm:w-14">
+              <div className="font-lcd w-11 shrink-0 truncate text-[11px] font-bold tracking-wider text-[#E4E4E7] sm:w-14">
                 {lane.label}
               </div>
               <div
@@ -146,16 +161,16 @@ export function DrumMatrix({
                             ? colors.accent
                             : colors.active
                           : isDownbeat
-                            ? 'border-white/15 bg-[#1B243B] hover:border-[#7C3AED]/50'
-                            : 'studio-border bg-[#151C2F] hover:border-white/20'
-                      } ${isPlayhead ? 'ring-2 ring-[#22C55E] ring-offset-1 ring-offset-[#0F172A]' : ''} ${
+                            ? 'border-white/15 bg-[#2C2C30] hover:border-[#F59E0B]/50'
+                            : 'border-white/[0.09] bg-[#232326] hover:border-white/25'
+                      } ${isPlayhead ? 'ring-2 ring-[#22C55E] ring-offset-1 ring-offset-[#1C1C1E]' : ''} ${
                         isBeatDivider(stepIdx, timeSig) ? 'ml-0.5 sm:ml-1' : ''
                       }`}
                     >
                       {isActive && (
                         <span
-                          className={`rounded-full bg-[#F8FAFC] transition-all ${
-                            isAccent ? 'h-2.5 w-2.5 opacity-95' : 'h-1.5 w-1.5 opacity-70'
+                          className={`rounded-full bg-[#111214] transition-all ${
+                            isAccent ? 'h-2.5 w-2.5 opacity-90' : 'h-1.5 w-1.5 opacity-60'
                           }`}
                         />
                       )}
@@ -167,6 +182,6 @@ export function DrumMatrix({
           );
         })}
       </div>
-    </section>
+    </div>
   );
 }

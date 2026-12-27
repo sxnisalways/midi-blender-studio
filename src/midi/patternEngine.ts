@@ -1,8 +1,12 @@
 import {
   getSwingOffsetMs,
+  GrooveFeelId,
   humanizeNote,
   msToTicks,
+  seededRandom,
+  StrumDirection,
   ticksToMs,
+  voiceLeadProgression,
 } from '../audio/humanizer';
 import {
   BassPatchId,
@@ -50,6 +54,9 @@ export interface SequenceConfig {
   microTimingMs?: MicroTimingProfile;
   velocityProfile?: VelocityProfile;
   mixer?: Partial<Record<TrackId, TrackMixerState>>;
+  grooveFeel?: GrooveFeelId;
+  autoFill?: boolean;
+  smoothVoiceLeading?: boolean;
 }
 
 export interface ScheduledNoteEvent {
@@ -66,6 +73,10 @@ export interface ScheduledNoteEvent {
   durationMs: number;
   humanizeOffsetMs: number;
   strumOffsetMs: number;
+  isFill?: boolean;
+  isGhost?: boolean;
+  isPassing?: boolean;
+  strumDirection?: StrumDirection;
 }
 
 export interface GeneratedSequence {
@@ -75,6 +86,10 @@ export interface GeneratedSequence {
   ticksPerBar: number;
   stepsPerBar: 12 | 16;
   ppqn: number;
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
 }
 
 export function isTrackAudible(
@@ -93,6 +108,39 @@ export function isTrackAudible(
   return !state?.muted;
 }
 
+interface FillSpec {
+  step: number;
+  role: DrumLane;
+  midiNote: number;
+  baseVelocity: number;
+  skipIfBaseSnare?: boolean;
+}
+
+function getBar4FillSpecs(timeSig: TimeSignature): {
+  suppressHatSteps: Set<number>;
+  hits: FillSpec[];
+} {
+  if (timeSig === '6/8') {
+    return {
+      suppressHatSteps: new Set([9, 10, 11]),
+      hits: [
+        { step: 8, role: 'snare', midiNote: 38, baseVelocity: 78, skipIfBaseSnare: true },
+        { step: 9, role: 'snare', midiNote: 38, baseVelocity: 64 },
+        { step: 10, role: 'perc', midiNote: 47, baseVelocity: 86 }, // Mid Tom
+        { step: 11, role: 'perc', midiNote: 45, baseVelocity: 94 }, // Low Tom
+      ],
+    };
+  }
+  return {
+    suppressHatSteps: new Set([13, 14, 15]),
+    hits: [
+      { step: 13, role: 'snare', midiNote: 38, baseVelocity: 68 },
+      { step: 14, role: 'perc', midiNote: 47, baseVelocity: 86 }, // Mid Tom
+      { step: 15, role: 'perc', midiNote: 45, baseVelocity: 96 }, // Low Tom
+    ],
+  };
+}
+
 /**
  * Single source of truth used by BOTH live Web Audio playback and .MID export
  * to guarantee 100% Audio + MIDI parity.
@@ -105,22 +153,49 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
   const ticksPerBar = getTicksPerBar(config.timeSig, ppqn);
   const totalTicks = ticksPerBar * config.bars;
   const seed = config.seed ?? 4201;
+  const h = clamp(config.humanize, 0, 100) / 100;
+  const grooveFeel: GrooveFeelId = config.grooveFeel ?? 'laid-back-68';
+  const autoFill = config.autoFill !== false;
+
+  const parsedChords = Array.from({ length: config.bars }, (_, bar) => {
+    const chordSymbol = config.chords[bar % config.chords.length] ?? 'Imaj7';
+    return parseRomanChord(chordSymbol, config.key);
+  });
+
+  const voiceLedChords =
+    config.smoothVoiceLeading === false
+      ? parsedChords.map((c) => c.voicingMidi)
+      : voiceLeadProgression(parsedChords);
+
+  const fillSpecs = getBar4FillSpecs(config.timeSig);
+  const ghostCandidateSteps =
+    config.timeSig === '6/8' ? [4, 5, 9, 11] : [3, 7, 9, 15];
 
   const events: ScheduledNoteEvent[] = [];
+  let strumTriggerIdx = 0;
 
   for (let bar = 0; bar < config.bars; bar++) {
-    const chordSymbol = config.chords[bar % config.chords.length] ?? 'Imaj7';
-    const chord = parseRomanChord(chordSymbol, config.key);
+    const chord = parsedChords[bar];
     const barStartTick = bar * ticksPerBar;
+    const isPhraseStart = bar % 4 === 0;
+    const isPhraseEnd = (bar + 1) % 4 === 0;
+    const applyBar4Fill = h > 0 && autoFill && isPhraseEnd;
+    const fillSnareSteps = new Set<number>();
 
     // DRUMS (MIDI Channel 10 -> index 9)
     if (isTrackAudible('drums', config.mixer)) {
       for (const lane of DRUM_LANES) {
         const lanePattern = config.drums[lane.id];
         for (let step = 0; step < stepsPerBar; step++) {
+          if (applyBar4Fill && lane.id === 'hihatClosed' && fillSpecs.suppressHatSteps.has(step)) {
+            continue;
+          }
+
           const baseVel = lanePattern[step] ?? 0;
           if (baseVel <= 0) continue;
 
+          const phraseProgress =
+            h > 0 ? ((bar % 4) * stepsPerBar + step) / (4 * stepsPerBar) : 0;
           const swingMs = getSwingOffsetMs(step, config.timeSig, config.swing, config.bpm);
           const swingTicks = msToTicks(swingMs, config.bpm, ppqn);
 
@@ -136,6 +211,8 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
             seed,
             microTimingBiasMs: config.microTimingMs?.[lane.id],
             velocityProfile: config.velocityProfile,
+            grooveFeel,
+            phraseProgress,
           });
 
           const rawStartTick = barStartTick + step * ticksPerStep + swingTicks + hum.totalOffsetTicks;
@@ -159,6 +236,146 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
           });
         }
       }
+
+      // Bar 1 / phrase start Crash accent
+      if (h > 0 && autoFill && isPhraseStart && (config.drums.hihatOpen[0] ?? 0) <= 0) {
+        const crashBaseVel = Math.round(64 + 24 * h);
+        const hum = humanizeNote({
+          humanizePct: config.humanize,
+          timeSig: config.timeSig,
+          bpm: config.bpm,
+          ppqn,
+          barIndex: bar,
+          stepIndex: 0,
+          role: 'hihatOpen',
+          baseVelocity: crashBaseVel,
+          seed: seed + 71,
+          velocityProfile: config.velocityProfile,
+          grooveFeel,
+          phraseProgress: 0,
+        });
+        const startTick = Math.max(0, Math.min(totalTicks - 10, barStartTick + hum.totalOffsetTicks));
+        const durationTicks = Math.round(280 * scale);
+        events.push({
+          track: 'drums',
+          channel: 9,
+          role: 'hihatOpen',
+          midiNote: 49, // Crash Cymbal 1
+          velocity: hum.velocity,
+          barIndex: bar,
+          stepIndex: 0,
+          startTick,
+          durationTicks,
+          startMs: ticksToMs(startTick, config.bpm, ppqn),
+          durationMs: ticksToMs(durationTicks, config.bpm, ppqn),
+          humanizeOffsetMs: hum.offsetMs,
+          strumOffsetMs: 0,
+          isFill: true,
+        });
+      }
+
+      // Bar 4 / phrase end Auto Fill
+      if (applyBar4Fill) {
+        for (const spec of fillSpecs.hits) {
+          if (spec.skipIfBaseSnare && (config.drums.snare[spec.step] ?? 0) > 0) {
+            continue;
+          }
+          if (spec.role === 'snare') {
+            fillSnareSteps.add(spec.step);
+          }
+          const phraseProgress = ((bar % 4) * stepsPerBar + spec.step) / (4 * stepsPerBar);
+          const swingMs = getSwingOffsetMs(spec.step, config.timeSig, config.swing, config.bpm);
+          const swingTicks = msToTicks(swingMs, config.bpm, ppqn);
+          const hum = humanizeNote({
+            humanizePct: config.humanize,
+            timeSig: config.timeSig,
+            bpm: config.bpm,
+            ppqn,
+            barIndex: bar,
+            stepIndex: spec.step,
+            role: spec.role,
+            baseVelocity: spec.baseVelocity,
+            seed: seed + 313,
+            microTimingBiasMs: config.microTimingMs?.[spec.role],
+            velocityProfile: config.velocityProfile,
+            grooveFeel,
+            phraseProgress,
+          });
+          const rawStartTick =
+            barStartTick + spec.step * ticksPerStep + swingTicks + hum.totalOffsetTicks;
+          const startTick = Math.max(0, Math.min(totalTicks - 10, rawStartTick));
+          const durationTicks = Math.round(110 * scale);
+          events.push({
+            track: 'drums',
+            channel: 9,
+            role: spec.role,
+            midiNote: spec.midiNote,
+            velocity: hum.velocity,
+            barIndex: bar,
+            stepIndex: spec.step,
+            startTick,
+            durationTicks,
+            startMs: ticksToMs(startTick, config.bpm, ppqn),
+            durationMs: ticksToMs(durationTicks, config.bpm, ppqn),
+            humanizeOffsetMs: hum.offsetMs,
+            strumOffsetMs: 0,
+            isFill: true,
+          });
+        }
+      }
+
+      // Intentional subtle snare ghost notes (velocity 25–45) when humanize > 0
+      if (h > 0) {
+        const ghostThreshold = 0.3 + 0.45 * h;
+        for (const step of ghostCandidateSteps) {
+          if ((config.drums.snare[step] ?? 0) > 0 || fillSnareSteps.has(step)) {
+            continue;
+          }
+          if (seededRandom(seed, bar, step, 909) >= ghostThreshold) {
+            continue;
+          }
+          const baseGhostVel = Math.round(25 + seededRandom(seed, bar, step, 919) * 20);
+          const phraseProgress = ((bar % 4) * stepsPerBar + step) / (4 * stepsPerBar);
+          const swingMs = getSwingOffsetMs(step, config.timeSig, config.swing, config.bpm);
+          const swingTicks = msToTicks(swingMs, config.bpm, ppqn);
+          const hum = humanizeNote({
+            humanizePct: config.humanize,
+            timeSig: config.timeSig,
+            bpm: config.bpm,
+            ppqn,
+            barIndex: bar,
+            stepIndex: step,
+            role: 'snare',
+            baseVelocity: baseGhostVel,
+            seed: seed + 17,
+            microTimingBiasMs: config.microTimingMs?.snare,
+            velocityProfile: config.velocityProfile,
+            grooveFeel,
+            phraseProgress,
+          });
+          const rawStartTick = barStartTick + step * ticksPerStep + swingTicks + hum.totalOffsetTicks;
+          const startTick = Math.max(0, Math.min(totalTicks - 10, rawStartTick));
+          const durationTicks = Math.round(80 * scale);
+          const ghostVelocity = Math.round(clamp(baseGhostVel * (0.9 + 0.1 * h), 25, 45));
+
+          events.push({
+            track: 'drums',
+            channel: 9,
+            role: 'snare',
+            midiNote: 38,
+            velocity: ghostVelocity,
+            barIndex: bar,
+            stepIndex: step,
+            startTick,
+            durationTicks,
+            startMs: ticksToMs(startTick, config.bpm, ppqn),
+            durationMs: ticksToMs(durationTicks, config.bpm, ppqn),
+            humanizeOffsetMs: hum.offsetMs,
+            strumOffsetMs: 0,
+            isGhost: true,
+          });
+        }
+      }
     }
 
     // BASS (MIDI Channel 1 -> index 0)
@@ -170,6 +387,7 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
         const midiNote = resolveBassMidi(bassStep, chord);
         if (midiNote === null) continue;
 
+        const phraseProgress = h > 0 ? ((bar % 4) * stepsPerBar + step) / (4 * stepsPerBar) : 0;
         const swingMs = getSwingOffsetMs(step, config.timeSig, config.swing, config.bpm);
         const swingTicks = msToTicks(swingMs, config.bpm, ppqn);
 
@@ -185,6 +403,8 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
           seed,
           microTimingBiasMs: config.microTimingMs?.bass,
           velocityProfile: config.velocityProfile,
+          grooveFeel,
+          phraseProgress,
         });
 
         const rawStartTick = barStartTick + step * ticksPerStep + swingTicks + hum.totalOffsetTicks;
@@ -208,18 +428,103 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
           strumOffsetMs: 0,
         });
       }
+
+      // Bass Articulation: low-velocity passing / approach note on last step before chord change
+      if (config.humanize >= 35) {
+        const lastStep = stepsPerBar - 1;
+        const nextChord = parsedChords[(bar + 1) % config.bars];
+        const lastStepOccupied =
+          Boolean(config.bass[lastStep]) &&
+          config.bass[lastStep].degree !== null &&
+          config.bass[lastStep].velocity > 0;
+
+        if (!lastStepOccupied && nextChord.bassMidi !== chord.bassMidi) {
+          const approachMidi = Math.round(
+            clamp(
+              nextChord.bassMidi > chord.bassMidi
+                ? nextChord.bassMidi - 1
+                : nextChord.bassMidi + 1,
+              28,
+              64
+            )
+          );
+          const phraseProgress = ((bar % 4) * stepsPerBar + lastStep) / (4 * stepsPerBar);
+          const swingMs = getSwingOffsetMs(lastStep, config.timeSig, config.swing, config.bpm);
+          const swingTicks = msToTicks(swingMs, config.bpm, ppqn);
+          const hum = humanizeNote({
+            humanizePct: config.humanize,
+            timeSig: config.timeSig,
+            bpm: config.bpm,
+            ppqn,
+            barIndex: bar,
+            stepIndex: lastStep,
+            role: 'bass',
+            baseVelocity: 48,
+            seed: seed + 503,
+            microTimingBiasMs: config.microTimingMs?.bass,
+            velocityProfile: config.velocityProfile,
+            grooveFeel,
+            phraseProgress,
+          });
+          const rawStartTick =
+            barStartTick + lastStep * ticksPerStep + swingTicks + hum.totalOffsetTicks;
+          const startTick = Math.max(0, Math.min(totalTicks - 10, rawStartTick));
+          const durationTicks = Math.max(
+            40,
+            Math.min(totalTicks - startTick, Math.round(ticksPerStep * 0.8))
+          );
+          const passingVelocity = Math.round(clamp(hum.velocity, 36, 58));
+
+          events.push({
+            track: 'bass',
+            channel: 0,
+            role: 'bass',
+            midiNote: approachMidi,
+            velocity: passingVelocity,
+            barIndex: bar,
+            stepIndex: lastStep,
+            startTick,
+            durationTicks,
+            startMs: ticksToMs(startTick, config.bpm, ppqn),
+            durationMs: ticksToMs(durationTicks, config.bpm, ppqn),
+            humanizeOffsetMs: hum.offsetMs,
+            strumOffsetMs: 0,
+            isPassing: true,
+          });
+        }
+      }
     }
 
     // KEYS / GUITAR (MIDI Channel 2 -> index 1)
     if (isTrackAudible('keys', config.mixer)) {
+      const triggeredSteps: number[] = [];
+      for (let s = 0; s < stepsPerBar; s++) {
+        const st = config.synth[s];
+        if (st && st.trigger && st.velocity > 0) triggeredSteps.push(s);
+      }
+
       for (let step = 0; step < stepsPerBar; step++) {
         const synthStep = config.synth[step];
         if (!synthStep || !synthStep.trigger || synthStep.velocity <= 0) continue;
 
+        const strumDirection: StrumDirection =
+          h > 0 && strumTriggerIdx % 2 === 1 ? 'up' : 'down';
+        strumTriggerIdx++;
+
+        const phraseProgress = h > 0 ? ((bar % 4) * stepsPerBar + step) / (4 * stepsPerBar) : 0;
         const swingMs = getSwingOffsetMs(step, config.timeSig, config.swing, config.bpm);
         const swingTicks = msToTicks(swingMs, config.bpm, ppqn);
         const gate = Math.max(1, synthStep.gateSteps ?? 4);
-        const chordNotes = chord.voicingMidi;
+        const chordNotes = voiceLedChords[bar];
+
+        // Determine next chord/trigger boundary for natural release gap (30–60 ms)
+        const nextTriggerStep = triggeredSteps.find((s) => s > step);
+        const nextChangeTick =
+          nextTriggerStep !== undefined
+            ? barStartTick + nextTriggerStep * ticksPerStep
+            : (bar + 1) * ticksPerBar;
+        const releaseGapMs = 30 + 30 * h;
+        const releaseGapTicks = h > 0 ? msToTicks(releaseGapMs, config.bpm, ppqn) : 0;
 
         chordNotes.forEach((midiNote, idx) => {
           const hum = humanizeNote({
@@ -237,14 +542,21 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
             seed,
             microTimingBiasMs: config.microTimingMs?.keys,
             velocityProfile: config.velocityProfile,
+            grooveFeel,
+            strumDirection,
+            phraseProgress,
           });
 
           const rawStartTick = barStartTick + step * ticksPerStep + swingTicks + hum.totalOffsetTicks;
           const startTick = Math.max(0, Math.min(totalTicks - 10, rawStartTick));
-          const durationTicks = Math.max(
+          let durationTicks = Math.max(
             40,
             Math.min(totalTicks - startTick, gate * ticksPerStep - 16)
           );
+          if (h > 0) {
+            const capped = nextChangeTick - releaseGapTicks - startTick;
+            durationTicks = Math.max(40, Math.min(durationTicks, capped));
+          }
 
           events.push({
             track: 'keys',
@@ -260,6 +572,7 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
             durationMs: ticksToMs(durationTicks, config.bpm, ppqn),
             humanizeOffsetMs: hum.offsetMs,
             strumOffsetMs: hum.strumOffsetMs,
+            strumDirection,
           });
         });
       }

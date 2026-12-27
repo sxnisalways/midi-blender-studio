@@ -20,6 +20,59 @@ function containsBytes(haystack, needle) {
   return false;
 }
 
+function getTrackCount(bytes) {
+  return (bytes[10] << 8) | bytes[11];
+}
+
+function parseNoteOnChannels(bytes) {
+  const channels = new Set();
+  let offset = 14;
+  while (offset + 8 <= bytes.length) {
+    const isMtrk =
+      bytes[offset] === 0x4d &&
+      bytes[offset + 1] === 0x54 &&
+      bytes[offset + 2] === 0x72 &&
+      bytes[offset + 3] === 0x6b;
+    if (!isMtrk) break;
+    const len =
+      (bytes[offset + 4] << 24) |
+      (bytes[offset + 5] << 16) |
+      (bytes[offset + 6] << 8) |
+      bytes[offset + 7];
+    const start = offset + 8;
+    const end = Math.min(bytes.length, start + len);
+    let p = start;
+    const readVar = () => {
+      let val = 0;
+      while (p < end) {
+        const b = bytes[p++];
+        val = (val << 7) | (b & 0x7f);
+        if ((b & 0x80) === 0) break;
+      }
+      return val;
+    };
+    while (p < end) {
+      readVar();
+      if (p >= end) break;
+      const status = bytes[p++];
+      if (status === 0xff) {
+        p++;
+        const mlen = readVar();
+        p += mlen;
+      } else if ((status & 0xf0) === 0xc0 || (status & 0xf0) === 0xd0) {
+        p += 1;
+      } else if ((status & 0xf0) === 0x90) {
+        channels.add(status & 0x0f);
+        p += 2;
+      } else {
+        p += 2;
+      }
+    }
+    offset = end;
+  }
+  return Array.from(channels).sort((a, b) => a - b);
+}
+
 async function waitForServer(url, timeoutMs = 15000) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
@@ -35,7 +88,12 @@ async function waitForServer(url, timeoutMs = 15000) {
 }
 
 async function launchBrowser() {
-  const candidates = [{ channel: 'chrome' }, { channel: 'msedge' }, {}];
+  const candidates = [
+    { executablePath: '/usr/bin/google-chrome', args: ['--no-sandbox', '--disable-setuid-sandbox'] },
+    { channel: 'chrome', args: ['--no-sandbox', '--disable-setuid-sandbox'] },
+    { channel: 'msedge' },
+    { args: ['--no-sandbox', '--disable-setuid-sandbox'] },
+  ];
   let lastError;
   for (const opts of candidates) {
     try {
@@ -58,6 +116,17 @@ function startPreviewServer() {
   );
 }
 
+async function checkOverflow(page, vpName, label, failures) {
+  const ov = await page.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    innerWidth: window.innerWidth,
+  }));
+  console.log(`[AUDIT][${vpName}] Overflow (${label}): scrollWidth=${ov.scrollWidth}, innerWidth=${ov.innerWidth}`);
+  if (ov.scrollWidth > ov.innerWidth) {
+    failures.push(`${vpName} horizontal overflow (${label}): ${ov.scrollWidth} > ${ov.innerWidth}`);
+  }
+}
+
 async function runAudit() {
   const server = startPreviewServer();
   let browser;
@@ -67,7 +136,6 @@ async function runAudit() {
     await waitForServer(BASE_URL);
     console.log(`[AUDIT] Preview server ready at ${BASE_URL}`);
 
-    // Verify critical static PWA & AudioWorklet assets return HTTP 200
     for (const assetPath of ['/manifest.webmanifest', '/spessasynth_processor.min.js', '/icons/icon.svg']) {
       const res = await fetch(`${BASE_URL}${assetPath}`);
       console.log(`[AUDIT] Asset ${assetPath} -> HTTP ${res.status}`);
@@ -91,156 +159,242 @@ async function runAudit() {
       const httpErrors = [];
 
       page.on('console', (msg) => {
-        if (msg.type() === 'error') {
-          consoleErrors.push(msg.text());
-        }
+        if (msg.type() === 'error') consoleErrors.push(msg.text());
       });
-      page.on('pageerror', (err) => {
-        pageErrors.push(err.message);
-      });
+      page.on('pageerror', (err) => pageErrors.push(err.message));
       page.on('response', (res) => {
-        if (res.status() >= 400) {
-          httpErrors.push(`${res.status()} ${res.url()}`);
-        }
+        if (res.status() >= 400) httpErrors.push(`${res.status()} ${res.url()}`);
       });
 
       await page.goto(BASE_URL, { waitUntil: 'networkidle' });
       await page.waitForTimeout(300);
 
-      // 1. Check horizontal overflow in default 6/8
-      const overflow68 = await page.evaluate(() => ({
-        scrollWidth: document.documentElement.scrollWidth,
-        innerWidth: window.innerWidth,
-        bodyScrollWidth: document.body.scrollWidth,
-      }));
-      console.log(
-        `[AUDIT][${vp.name}] 6/8 overflow check: scrollWidth=${overflow68.scrollWidth}, innerWidth=${overflow68.innerWidth}`
-      );
-      if (overflow68.scrollWidth > overflow68.innerWidth) {
-        failures.push(
-          `${vp.name} 6/8 horizontal overflow: ${overflow68.scrollWidth} > ${overflow68.innerWidth}`
-        );
+      // 1. Check 0px overflow & 3 horizontal track rows visible
+      await checkOverflow(page, vp.name, '6/8 default', failures);
+
+      for (const rowTestId of ['track-row-drums', 'track-row-bass', 'track-row-keys']) {
+        const visible = await page.locator(`[data-testid="${rowTestId}"]`).isVisible();
+        console.log(`[AUDIT][${vp.name}] ${rowTestId} visible=${visible}`);
+        if (!visible) failures.push(`${vp.name} missing visible ${rowTestId}`);
       }
 
-      // 2. Check Drum Matrix has 12 columns in 6/8
+      // 2. Check Drum Editor 12 steps in 6/8 & Auto Fill toggle
       const steps68 = await page.getAttribute('[data-testid="drum-matrix"]', 'data-steps');
       console.log(`[AUDIT][${vp.name}] 6/8 drum matrix steps: ${steps68}`);
-      if (steps68 !== '12') {
-        failures.push(`${vp.name} expected 12 steps in 6/8, got ${steps68}`);
+      if (steps68 !== '12') failures.push(`${vp.name} expected 12 steps in 6/8, got ${steps68}`);
+
+      const autoFillBtn = page.locator('[data-testid="auto-fill-toggle"]');
+      const fillInitPressed = await autoFillBtn.getAttribute('aria-pressed');
+      const fillBadgeBefore = await page.locator('[data-testid="bar4-fill-badge"]').isVisible();
+      await autoFillBtn.click();
+      await page.waitForTimeout(100);
+      const fillOffPressed = await autoFillBtn.getAttribute('aria-pressed');
+      const fillBadgeAfterOff = await page.locator('[data-testid="bar4-fill-badge"]').count();
+      await autoFillBtn.click();
+      await page.waitForTimeout(100);
+      console.log(
+        `[AUDIT][${vp.name}] Auto Fill toggle: pressed ${fillInitPressed}->${fillOffPressed}, badge ${fillBadgeBefore}->${fillBadgeAfterOff}`
+      );
+      if (fillInitPressed !== 'true' || fillOffPressed !== 'false' || !fillBadgeBefore || fillBadgeAfterOff !== 0) {
+        failures.push(`${vp.name} Auto Fill toggle or Bar 4 badge behaved unexpectedly`);
       }
 
-      // 3. Verify Play / Stop toggle
+      // Check iPad touch targets on Drum Editor tab + header + timeline
+      if (vp.name === 'iPad') {
+        const targets = await page.evaluate(() => {
+          const sels = [
+            '[data-testid="play-toggle-btn"]',
+            '[data-testid="rewind-btn"]',
+            '[data-testid="export-mid-btn"]',
+            '[data-testid="export-drums-mid-btn"]',
+            '[data-testid="export-bass-mid-btn"]',
+            '[data-testid="export-keys-mid-btn"]',
+            '[data-testid="auto-fill-toggle"]',
+            '[data-testid="drawer-tab-drums"]',
+            '[data-testid="drawer-tab-dna"]',
+            '[data-testid="drawer-tab-stems"]',
+            '[data-testid="drawer-tab-fx"]',
+          ];
+          return sels.map((sel) => {
+            const el = document.querySelector(sel);
+            const rect = el ? el.getBoundingClientRect() : null;
+            return { sel, height: rect ? Math.round(rect.height) : 0 };
+          });
+        });
+        console.log(`[AUDIT][iPad] Primary touch targets:`, JSON.stringify(targets));
+        for (const t of targets) {
+          if (t.height < 44) failures.push(`iPad touch target < 44px: ${t.sel} (${t.height}px)`);
+        }
+      }
+
+      // 3. Play / Stop + Rewind
       const playBtn = page.locator('[data-testid="play-toggle-btn"]');
       const initialLabel = (await playBtn.innerText()).trim();
       await playBtn.click();
       await page.waitForTimeout(250);
       const playingLabel = (await playBtn.innerText()).trim();
+      await page.locator('[data-testid="rewind-btn"]').click();
+      await page.waitForTimeout(80);
+      const barBeatAfterRewind = (await page.locator('[data-testid="bar-beat-readout"]').innerText()).trim();
       await playBtn.click();
       await page.waitForTimeout(150);
       const stoppedLabel = (await playBtn.innerText()).trim();
-      console.log(`[AUDIT][${vp.name}] Play toggle: ${initialLabel} -> ${playingLabel} -> ${stoppedLabel}`);
+      console.log(
+        `[AUDIT][${vp.name}] Play toggle: ${initialLabel} -> ${playingLabel} -> ${stoppedLabel}, rewind readout=${barBeatAfterRewind}`
+      );
       if (!playingLabel.includes('STOP') || !stoppedLabel.includes('PLAY')) {
-        failures.push(
-          `${vp.name} play toggle unexpected states: ${initialLabel} -> ${playingLabel} -> ${stoppedLabel}`
-        );
+        failures.push(`${vp.name} play toggle failed: ${initialLabel} -> ${playingLabel} -> ${stoppedLabel}`);
       }
 
-      // 4. Verify Humanize slider update
+      // 4. Drawer Tab: Chords & DNA
+      await page.locator('[data-testid="drawer-tab-dna"]').click();
+      await page.waitForTimeout(150);
+      const presetVisible = await page.locator('[data-testid="preset-mars-loner"]').isVisible();
+      console.log(`[AUDIT][${vp.name}] DNA tab preset-mars-loner visible=${presetVisible}`);
+      if (!presetVisible) failures.push(`${vp.name} preset-mars-loner not visible in DNA tab`);
+      await checkOverflow(page, vp.name, 'DNA tab', failures);
+      if (vp.name === 'iPad') {
+        const h = await page.locator('[data-testid="preset-mars-loner"]').evaluate((e) => Math.round(e.getBoundingClientRect().height));
+        console.log(`[AUDIT][iPad] preset-mars-loner height=${h}px`);
+        if (h < 44) failures.push(`iPad preset-mars-loner height ${h}px < 44px`);
+      }
+
+      // 5. Drawer Tab: Stems (Save -> List -> Load/Mix -> Delete)
+      await page.locator('[data-testid="drawer-tab-stems"]').click();
+      await page.waitForTimeout(150);
+      await page.locator('[data-testid="stem-name-input"]').fill('Audit Drum Stem');
+      await page.locator('[data-testid="panel-save-drums-btn"]').click();
+      await page.waitForTimeout(250);
+      const savedCount = await page.locator('[data-testid="stem-item"]').count();
+      console.log(`[AUDIT][${vp.name}] Stems saved count=${savedCount}`);
+      if (savedCount < 1) failures.push(`${vp.name} failed to save stem in IndexedDB`);
+      await page.locator('[data-testid="load-stem-btn"]').first().click();
+      await page.waitForTimeout(150);
+      await page.locator('[data-testid="delete-stem-btn"]').first().click();
+      await page.waitForTimeout(250);
+      const afterDeleteCount = await page.locator('[data-testid="stem-item"]').count();
+      console.log(`[AUDIT][${vp.name}] Stems count after delete=${afterDeleteCount}`);
+      if (afterDeleteCount !== savedCount - 1) {
+        failures.push(`${vp.name} stem delete failed: before=${savedCount}, after=${afterDeleteCount}`);
+      }
+      await checkOverflow(page, vp.name, 'Stems tab', failures);
+
+      // 6. Drawer Tab: FX / SF2 (Groove Feel switch + Humanize slider + load-sf2-btn)
+      await page.locator('[data-testid="drawer-tab-fx"]').click();
+      await page.waitForTimeout(150);
+      await page.locator('[data-testid="feel-tight"]').click();
+      const tightPressed = await page.locator('[data-testid="feel-tight"]').getAttribute('aria-pressed');
+      await page.locator('[data-testid="feel-neo-soul"]').click();
+      const neoPressed = await page.locator('[data-testid="feel-neo-soul"]').getAttribute('aria-pressed');
+      await page.locator('[data-testid="feel-laid-back-68"]').click();
       const humSlider = page.locator('[data-testid="humanize-slider"]');
       await humSlider.fill('72');
       await humSlider.dispatchEvent('input');
       const humReadout = (await page.locator('[data-testid="humanize-readout"]').innerText()).trim();
-      console.log(`[AUDIT][${vp.name}] Humanize readout after set 72: ${humReadout}`);
-      if (humReadout !== '72%') {
-        failures.push(`${vp.name} expected Humanize readout 72%, got ${humReadout}`);
+      const sf2Visible = await page.locator('[data-testid="load-sf2-btn"]').isVisible();
+      console.log(
+        `[AUDIT][${vp.name}] FX tab feel tight=${tightPressed}, neo=${neoPressed}, humanize=${humReadout}, load-sf2 visible=${sf2Visible}`
+      );
+      if (tightPressed !== 'true' || neoPressed !== 'true' || humReadout !== '72%' || !sf2Visible) {
+        failures.push(`${vp.name} FX tab checks failed`);
+      }
+      await checkOverflow(page, vp.name, 'FX tab', failures);
+      if (vp.name === 'iPad') {
+        const fxTargets = await page.evaluate(() =>
+          ['[data-testid="load-sf2-btn"]', '[data-testid="feel-neo-soul"]'].map((sel) => {
+            const r = document.querySelector(sel)?.getBoundingClientRect();
+            return { sel, height: r ? Math.round(r.height) : 0 };
+          })
+        );
+        console.log(`[AUDIT][iPad] FX touch targets:`, JSON.stringify(fxTargets));
+        for (const t of fxTargets) {
+          if (t.height < 44) failures.push(`iPad FX touch target < 44px: ${t.sel} (${t.height}px)`);
+        }
       }
 
-      // 5. Verify .MID export in 6/8
+      // Return to Drum Editor tab
+      await page.locator('[data-testid="drawer-tab-drums"]').click();
+      await page.waitForTimeout(120);
+
+      // 7. Per-track drums.mid export (6/8)
+      const [drumsDl68] = await Promise.all([
+        page.waitForEvent('download'),
+        page.locator('[data-testid="export-drums-mid-btn"]').click(),
+      ]);
+      const drumsBytes68 = new Uint8Array(fs.readFileSync(await drumsDl68.path()));
+      const drumsMthd68 = containsBytes(drumsBytes68.slice(0, 4), [0x4d, 0x54, 0x68, 0x64]);
+      const drumsNtrks68 = getTrackCount(drumsBytes68);
+      const drumsSig68 = containsBytes(drumsBytes68, [0xff, 0x58, 0x04, 0x06, 0x03, 0x18, 0x08]);
+      const drumsCh68 = parseNoteOnChannels(drumsBytes68);
+      console.log(
+        `[AUDIT][${vp.name}] Export 6/8 drums.mid: ${drumsDl68.suggestedFilename()} (${drumsBytes68.length} bytes, MThd=${drumsMthd68}, ntrks=${drumsNtrks68}, Sig68=${drumsSig68}, ch=${JSON.stringify(drumsCh68)})`
+      );
+      if (
+        !drumsDl68.suggestedFilename().includes('drums-6-8') ||
+        !drumsMthd68 ||
+        drumsNtrks68 !== 2 ||
+        !drumsSig68 ||
+        JSON.stringify(drumsCh68) !== '[9]'
+      ) {
+        failures.push(`${vp.name} invalid 6/8 drums.mid export`);
+      }
+
+      // 8. Full .MID All export (6/8)
       const [download68] = await Promise.all([
         page.waitForEvent('download'),
         page.locator('[data-testid="export-mid-btn"]').click(),
       ]);
-      const dlPath68 = await download68.path();
-      const bytes68 = new Uint8Array(fs.readFileSync(dlPath68));
+      const bytes68 = new Uint8Array(fs.readFileSync(await download68.path()));
       const hasMthd68 = containsBytes(bytes68.slice(0, 4), [0x4d, 0x54, 0x68, 0x64]);
+      const ntrks68 = getTrackCount(bytes68);
       const hasSig68 = containsBytes(bytes68, [0xff, 0x58, 0x04, 0x06, 0x03, 0x18, 0x08]);
       console.log(
-        `[AUDIT][${vp.name}] Export 6/8 MIDI: ${download68.suggestedFilename()} (${bytes68.length} bytes, MThd=${hasMthd68}, Sig68=${hasSig68})`
+        `[AUDIT][${vp.name}] Export 6/8 full MIDI: ${download68.suggestedFilename()} (${bytes68.length} bytes, MThd=${hasMthd68}, ntrks=${ntrks68}, Sig68=${hasSig68})`
       );
-      if (!download68.suggestedFilename().endsWith('.mid') || !hasMthd68 || !hasSig68) {
-        failures.push(`${vp.name} invalid 6/8 MIDI export`);
+      if (!download68.suggestedFilename().endsWith('.mid') || !hasMthd68 || ntrks68 !== 4 || !hasSig68) {
+        failures.push(`${vp.name} invalid 6/8 full MIDI export`);
       }
 
-      // 6. Toggle to 4/4 and verify 16 columns + zero overflow + 4/4 MIDI export
+      // 9. Toggle to 4/4 -> 16 steps + 0px overflow + 4/4 full & drums MIDI export
       await page.locator('[data-testid="sig-44"]').click();
       await page.waitForTimeout(200);
       const steps44 = await page.getAttribute('[data-testid="drum-matrix"]', 'data-steps');
-      const overflow44 = await page.evaluate(() => ({
-        scrollWidth: document.documentElement.scrollWidth,
-        innerWidth: window.innerWidth,
-      }));
+      console.log(`[AUDIT][${vp.name}] 4/4 drum matrix steps: ${steps44}`);
+      if (steps44 !== '16') failures.push(`${vp.name} expected 16 steps in 4/4, got ${steps44}`);
+      await checkOverflow(page, vp.name, '4/4 mode', failures);
+
+      const [drumsDl44] = await Promise.all([
+        page.waitForEvent('download'),
+        page.locator('[data-testid="export-drums-mid-btn"]').click(),
+      ]);
+      const drumsBytes44 = new Uint8Array(fs.readFileSync(await drumsDl44.path()));
+      const drumsNtrks44 = getTrackCount(drumsBytes44);
+      const drumsSig44 = containsBytes(drumsBytes44, [0xff, 0x58, 0x04, 0x04, 0x02, 0x18, 0x08]);
       console.log(
-        `[AUDIT][${vp.name}] 4/4 drum matrix steps: ${steps44}, overflow: scrollWidth=${overflow44.scrollWidth}, innerWidth=${overflow44.innerWidth}`
+        `[AUDIT][${vp.name}] Export 4/4 drums.mid: ${drumsDl44.suggestedFilename()} (${drumsBytes44.length} bytes, ntrks=${drumsNtrks44}, Sig44=${drumsSig44})`
       );
-      if (steps44 !== '16') {
-        failures.push(`${vp.name} expected 16 steps in 4/4, got ${steps44}`);
-      }
-      if (overflow44.scrollWidth > overflow44.innerWidth) {
-        failures.push(
-          `${vp.name} 4/4 horizontal overflow: ${overflow44.scrollWidth} > ${overflow44.innerWidth}`
-        );
+      if (drumsNtrks44 !== 2 || !drumsSig44) {
+        failures.push(`${vp.name} invalid 4/4 drums.mid export`);
       }
 
       const [download44] = await Promise.all([
         page.waitForEvent('download'),
         page.locator('[data-testid="export-mid-btn"]').click(),
       ]);
-      const dlPath44 = await download44.path();
-      const bytes44 = new Uint8Array(fs.readFileSync(dlPath44));
+      const bytes44 = new Uint8Array(fs.readFileSync(await download44.path()));
       const hasSig44 = containsBytes(bytes44, [0xff, 0x58, 0x04, 0x04, 0x02, 0x18, 0x08]);
       console.log(
-        `[AUDIT][${vp.name}] Export 4/4 MIDI: ${download44.suggestedFilename()} (${bytes44.length} bytes, Sig44=${hasSig44})`
+        `[AUDIT][${vp.name}] Export 4/4 full MIDI: ${download44.suggestedFilename()} (${bytes44.length} bytes, Sig44=${hasSig44})`
       );
-      if (!hasSig44) {
-        failures.push(`${vp.name} invalid 4/4 MIDI export`);
-      }
+      if (!hasSig44) failures.push(`${vp.name} invalid 4/4 full MIDI export`);
 
-      // 7. Touch target check (>= 44px height) for primary buttons on iPad
-      if (vp.name === 'iPad') {
-        const touchTargets = await page.evaluate(() => {
-          const selectors = [
-            '[data-testid="play-toggle-btn"]',
-            '[data-testid="export-mid-btn"]',
-            '[data-testid="load-sf2-btn"]',
-            '[data-testid="preset-mars-loner"]',
-          ];
-          return selectors.map((sel) => {
-            const el = document.querySelector(sel);
-            const rect = el ? el.getBoundingClientRect() : null;
-            return { sel, height: rect ? Math.round(rect.height) : 0 };
-          });
-        });
-        console.log(`[AUDIT][iPad] Touch targets:`, JSON.stringify(touchTargets));
-        for (const t of touchTargets) {
-          if (t.height < 44) {
-            failures.push(`iPad touch target too small: ${t.sel} height=${t.height}px`);
-          }
-        }
-      }
-
-      // 8. Report console errors, page errors, 404s
+      // 10. Console, page, and HTTP errors
       console.log(
         `[AUDIT][${vp.name}] consoleErrors=${consoleErrors.length}, pageErrors=${pageErrors.length}, httpErrors=${httpErrors.length}`
       );
-      if (consoleErrors.length > 0) {
-        failures.push(`${vp.name} console errors: ${consoleErrors.join(' | ')}`);
-      }
-      if (pageErrors.length > 0) {
-        failures.push(`${vp.name} page errors: ${pageErrors.join(' | ')}`);
-      }
-      if (httpErrors.length > 0) {
-        failures.push(`${vp.name} HTTP >=400 errors: ${httpErrors.join(' | ')}`);
-      }
+      if (consoleErrors.length > 0) failures.push(`${vp.name} console errors: ${consoleErrors.join(' | ')}`);
+      if (pageErrors.length > 0) failures.push(`${vp.name} page errors: ${pageErrors.join(' | ')}`);
+      if (httpErrors.length > 0) failures.push(`${vp.name} HTTP >=400 errors: ${httpErrors.join(' | ')}`);
 
       await context.close();
     }

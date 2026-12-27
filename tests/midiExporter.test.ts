@@ -4,7 +4,10 @@ import {
   TIME_SIGNATURE_META_BYTES,
   PPQN,
 } from '../src/data/styleDna';
-import { exportMidiBytes } from '../src/midi/exporter';
+import {
+  exportMidiBytes,
+  exportSingleTrackMidiBytes,
+} from '../src/midi/exporter';
 import { buildPatternSequence, SequenceConfig } from '../src/midi/patternEngine';
 
 function findByteSequence(haystack: Uint8Array, needle: readonly number[]): number {
@@ -35,6 +38,59 @@ function makeConfig(overrides: Partial<SequenceConfig> = {}): SequenceConfig {
     seed: 4201,
     ...overrides,
   };
+}
+
+/**
+ * Splits SMF bytes into MTrk chunks and returns array of raw status bytes found
+ * inside Note-On events (ignoring meta events' length/payload).
+ */
+function parseTrackNoteOnChannels(bytes: Uint8Array): number[] {
+  const channels = new Set<number>();
+  let offset = 14; // skip MThd
+  while (offset + 8 <= bytes.length) {
+    const isMtrk =
+      bytes[offset] === 0x4d &&
+      bytes[offset + 1] === 0x54 &&
+      bytes[offset + 2] === 0x72 &&
+      bytes[offset + 3] === 0x6b;
+    if (!isMtrk) break;
+    const len =
+      (bytes[offset + 4] << 24) |
+      (bytes[offset + 5] << 16) |
+      (bytes[offset + 6] << 8) |
+      bytes[offset + 7];
+    const start = offset + 8;
+    const end = Math.min(bytes.length, start + len);
+    let p = start;
+    const readVar = () => {
+      let val = 0;
+      while (p < end) {
+        const b = bytes[p++];
+        val = (val << 7) | (b & 0x7f);
+        if ((b & 0x80) === 0) break;
+      }
+      return val;
+    };
+    while (p < end) {
+      readVar(); // delta time
+      if (p >= end) break;
+      const status = bytes[p++];
+      if (status === 0xff) {
+        p++; // meta type
+        const mlen = readVar();
+        p += mlen;
+      } else if ((status & 0xf0) === 0xc0 || (status & 0xf0) === 0xd0) {
+        p += 1;
+      } else if ((status & 0xf0) === 0x90) {
+        channels.add(status & 0x0f);
+        p += 2;
+      } else {
+        p += 2;
+      }
+    }
+    offset = end;
+  }
+  return Array.from(channels).sort((a, b) => a - b);
 }
 
 describe('SMF Type 1 MIDI Exporter', () => {
@@ -120,5 +176,60 @@ describe('SMF Type 1 MIDI Exporter', () => {
     expect(seq0.events.every((e) => e.humanizeOffsetMs === 0 && e.strumOffsetMs === 0)).toBe(true);
     expect(seq75.events.some((e) => e.humanizeOffsetMs !== 0)).toBe(true);
     expect(Array.from(bytes0)).not.toEqual(Array.from(bytes75));
+  });
+
+  it('exports isolated single-track SMF Type 1 stems (ntrks=2) for drums, bass, and keys in 6/8 & 4/4', () => {
+    const p44 = BUILT_IN_PRESETS[1];
+    const cases: Array<{
+      timeSig: '6/8' | '4/4';
+      cfg: SequenceConfig;
+    }> = [
+      { timeSig: '6/8', cfg: makeConfig({ timeSig: '6/8', humanize: 65 }) },
+      {
+        timeSig: '4/4',
+        cfg: makeConfig({
+          timeSig: '4/4',
+          drums: p44.drums44,
+          bass: p44.bass44,
+          synth: p44.synth44,
+          humanize: 65,
+        }),
+      },
+    ];
+
+    const expectedChannel: Record<'drums' | 'bass' | 'keys', number> = {
+      drums: 9,
+      bass: 0,
+      keys: 1,
+    };
+
+    for (const c of cases) {
+      for (const track of ['drums', 'bass', 'keys'] as const) {
+        const bytes = exportSingleTrackMidiBytes(c.cfg, track);
+        expect(Array.from(bytes.slice(0, 4))).toEqual([0x4d, 0x54, 0x68, 0x64]);
+        expect(Array.from(bytes.slice(8, 10))).toEqual([0x00, 0x01]); // format 1
+        expect(Array.from(bytes.slice(10, 12))).toEqual([0x00, 0x02]); // 2 tracks
+        expect(Array.from(bytes.slice(12, 14))).toEqual([0x01, 0xe0]); // PPQN=480
+        expect(findByteSequence(bytes, TIME_SIGNATURE_META_BYTES[c.timeSig])).toBeGreaterThan(-1);
+        expect(parseTrackNoteOnChannels(bytes)).toEqual([expectedChannel[track]]);
+      }
+    }
+  });
+
+  it('still exports target stem even when muted in mixer and reflects humanize differences', () => {
+    const mutedCfg = makeConfig({
+      humanize: 0,
+      mixer: {
+        drums: { volume: 88, muted: true, solo: false },
+        bass: { volume: 82, muted: true, solo: false },
+        keys: { volume: 78, muted: true, solo: false },
+      },
+    });
+    const drums0 = exportSingleTrackMidiBytes(mutedCfg, 'drums');
+    const drums75 = exportSingleTrackMidiBytes({ ...mutedCfg, humanize: 75 }, 'drums');
+
+    expect(parseTrackNoteOnChannels(drums0)).toEqual([9]);
+    expect(parseTrackNoteOnChannels(drums75)).toEqual([9]);
+    expect(Array.from(drums0)).not.toEqual(Array.from(drums75));
   });
 });

@@ -43,12 +43,12 @@ export function StyleDnaDeck({
   const activeChordIdx = currentBar % Math.max(1, chords.length);
 
   return (
-    <section className="rounded-2xl border studio-border bg-[#0F172A] p-3 sm:p-4">
+    <div>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <Sparkles className="h-4 w-4 text-[#7C3AED]" />
-          <h2 className="text-xs font-semibold uppercase tracking-[0.14em] text-[#94A3B8]">
-            Style DNA &amp; Chords
+          <Sparkles className="h-4 w-4 text-[#A855F7]" />
+          <h2 className="text-xs font-semibold uppercase tracking-[0.14em] text-[#A1A1AA]">
+            Style DNA &amp; Chords (Colab Schema v1)
           </h2>
         </div>
 
@@ -81,18 +81,18 @@ export function StyleDnaDeck({
           <button
             type="button"
             onClick={() => fileRef.current?.click()}
-            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border studio-border bg-[#151C2F] px-3 text-xs font-medium text-[#F8FAFC] transition hover:border-[#6366F1]/60"
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-white/[0.09] bg-[#232326] px-3 text-xs font-medium text-[#F8FAFC] transition hover:border-[#38BDF8]/60"
           >
-            <FileUp className="h-3.5 w-3.5 text-[#6366F1]" />
+            <FileUp className="h-3.5 w-3.5 text-[#38BDF8]" />
             <span>Import DNA</span>
           </button>
 
           <button
             type="button"
             onClick={onExportDna}
-            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border studio-border bg-[#151C2F] px-3 text-xs font-medium text-[#F8FAFC] transition hover:border-[#7C3AED]/60"
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-white/[0.09] bg-[#232326] px-3 text-xs font-medium text-[#F8FAFC] transition hover:border-[#A855F7]/60"
           >
-            <FileDown className="h-3.5 w-3.5 text-[#7C3AED]" />
+            <FileDown className="h-3.5 w-3.5 text-[#A855F7]" />
             <span>Export DNA</span>
           </button>
         </div>
@@ -110,8 +110,8 @@ export function StyleDnaDeck({
               onClick={() => onSelectPreset(preset.id)}
               className={`flex min-h-[56px] flex-col items-start justify-center rounded-xl border px-3 py-2 text-left transition active:scale-[0.98] ${
                 isActive
-                  ? 'border-[#7C3AED] bg-[#7C3AED]/15 shadow-[0_0_16px_rgba(124,58,237,0.25)]'
-                  : 'studio-border bg-[#151C2F] hover:border-[#6366F1]/40'
+                  ? 'border-[#A855F7] bg-[#A855F7]/15 shadow-[0_0_16px_rgba(168,85,247,0.22)]'
+                  : 'border-white/[0.09] bg-[#232326] hover:border-white/25'
               }`}
             >
               <div className="flex w-full items-center justify-between gap-1">
@@ -121,14 +121,14 @@ export function StyleDnaDeck({
                 <span
                   className={`font-lcd shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold ${
                     isActive
-                      ? 'bg-[#7C3AED] text-[#F8FAFC]'
-                      : 'bg-[#090C14] text-[#94A3B8]'
+                      ? 'bg-[#A855F7] text-[#F8FAFC]'
+                      : 'bg-[#111214] text-[#A1A1AA]'
                   }`}
                 >
                   {preset.defaultSig}
                 </span>
               </div>
-              <div className="mt-0.5 flex w-full items-center justify-between text-[11px] text-[#94A3B8]">
+              <div className="mt-0.5 flex w-full items-center justify-between text-[11px] text-[#A1A1AA]">
                 <span className="truncate">{preset.tag}</span>
                 <span className="font-lcd">{preset.bpm}</span>
               </div>
@@ -141,24 +141,24 @@ export function StyleDnaDeck({
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 lg:col-span-8">
           {/* Blend */}
-          <div className="rounded-xl border studio-border bg-[#151C2F] px-3 py-2">
+          <div className="rounded-xl border border-white/[0.09] bg-[#232326] px-3 py-2">
             <div className="flex items-center justify-between gap-1">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#94A3B8]">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#A1A1AA]">
                 Blend
               </span>
               <select
                 aria-label="Blend target style"
                 value={blendPresetId}
                 onChange={(e) => onSelectBlendPreset(e.target.value)}
-                className="max-w-[110px] truncate rounded bg-[#090C14] px-1.5 py-0.5 text-[10px] font-medium text-[#CBD5E1] focus:outline-none"
+                className="max-w-[110px] truncate rounded bg-[#111214] px-1.5 py-0.5 text-[10px] font-medium text-[#E4E4E7] focus:outline-none"
               >
                 {presets.map((p) => (
-                  <option key={p.id} value={p.id} className="bg-[#0F172A]">
+                  <option key={p.id} value={p.id} className="bg-[#1C1C1E]">
                     {p.name}
                   </option>
                 ))}
               </select>
-              <span className="font-lcd text-xs font-bold text-[#7C3AED]">
+              <span className="font-lcd text-xs font-bold text-[#A855F7]">
                 {blendPct}%
               </span>
             </div>
@@ -169,17 +169,17 @@ export function StyleDnaDeck({
               max={100}
               value={blendPct}
               onChange={(e) => onChangeBlendPct(Number(e.target.value))}
-              className="studio-slider"
+              className="studio-slider studio-slider-keys"
             />
           </div>
 
           {/* Swing */}
-          <div className="rounded-xl border studio-border bg-[#151C2F] px-3 py-2">
+          <div className="rounded-xl border border-white/[0.09] bg-[#232326] px-3 py-2">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#94A3B8]">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#A1A1AA]">
                 Swing
               </span>
-              <span className="font-lcd text-xs font-bold text-[#6366F1]">
+              <span className="font-lcd text-xs font-bold text-[#38BDF8]">
                 {swing}%
               </span>
             </div>
@@ -190,14 +190,14 @@ export function StyleDnaDeck({
               max={100}
               value={swing}
               onChange={(e) => onChangeSwing(Number(e.target.value))}
-              className="studio-slider studio-slider-secondary"
+              className="studio-slider studio-slider-bass"
             />
           </div>
 
           {/* Density */}
-          <div className="rounded-xl border studio-border bg-[#151C2F] px-3 py-2">
+          <div className="rounded-xl border border-white/[0.09] bg-[#232326] px-3 py-2">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#94A3B8]">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#A1A1AA]">
                 Density
               </span>
               <span className="font-lcd text-xs font-bold text-[#22C55E]">
@@ -217,12 +217,12 @@ export function StyleDnaDeck({
         </div>
 
         {/* 4-Bar Chord Progression Strip */}
-        <div className="flex flex-col justify-center rounded-xl border studio-border bg-[#090C14] p-2 lg:col-span-4">
+        <div className="flex flex-col justify-center rounded-xl border border-white/[0.09] bg-[#111214] p-2 lg:col-span-4">
           <div className="mb-1.5 flex items-center justify-between px-1">
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-[#94A3B8]">
-              Progression
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-[#A1A1AA]">
+              Voice-Led Progression
             </span>
-            <span className="font-lcd text-[10px] text-[#94A3B8]">
+            <span className="font-lcd text-[10px] text-[#A1A1AA]">
               {chords.length} BARS
             </span>
           </div>
@@ -234,8 +234,8 @@ export function StyleDnaDeck({
                   key={`${chord}-${idx}`}
                   className={`font-lcd flex min-h-[44px] items-center justify-center rounded-lg border px-1 text-center text-xs font-bold transition ${
                     active
-                      ? 'border-[#22C55E]/70 bg-[#22C55E]/15 text-[#22C55E] shadow-[0_0_12px_rgba(34,197,94,0.2)]'
-                      : 'studio-border bg-[#151C2F] text-[#CBD5E1]'
+                      ? 'border-[#A855F7]/80 bg-[#A855F7]/20 text-[#D8B4FE]'
+                      : 'border-white/[0.09] bg-[#232326] text-[#E4E4E7]'
                   }`}
                 >
                   {chord}
@@ -245,6 +245,6 @@ export function StyleDnaDeck({
           </div>
         </div>
       </div>
-    </section>
+    </div>
   );
 }
