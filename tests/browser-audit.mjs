@@ -269,6 +269,8 @@ async function runAudit() {
             '[data-testid="drawer-tab-stems"]',
             '[data-testid="drawer-tab-projects"]',
             '[data-testid="drawer-tab-fx"]',
+            '[data-testid="open-fx-btn"]',
+            '[data-testid="save-stem-drums-btn"]',
           ];
           return sels.map((sel) => {
             const el = document.querySelector(sel);
@@ -305,8 +307,18 @@ async function runAudit() {
       await page.locator('[data-testid="drawer-tab-dna"]').click();
       await page.waitForTimeout(150);
       const presetVisible = await page.locator('[data-testid="preset-mars-loner"]').isVisible();
-      console.log(`[AUDIT][${vp.name}] DNA tab preset-mars-loner visible=${presetVisible}`);
+      const patchBarVisible = await page.locator('[data-testid="relocated-patch-bar"]').isVisible();
+      const bassPatchVisible = await page.locator('[data-testid="bass-patch-select"]').isVisible();
+      const keysPatchVisible = await page.locator('[data-testid="keys-patch-select"]').isVisible();
+      const saveBassVisible = await page.locator('[data-testid="save-stem-bass-btn"]').isVisible();
+      const saveKeysVisible = await page.locator('[data-testid="save-stem-keys-btn"]').isVisible();
+      console.log(
+        `[AUDIT][${vp.name}] DNA tab preset-mars-loner=${presetVisible}, relocatedPatchBar=${patchBarVisible} (bass=${bassPatchVisible}, keys=${keysPatchVisible}, saveBass=${saveBassVisible}, saveKeys=${saveKeysVisible})`
+      );
       if (!presetVisible) failures.push(`${vp.name} preset-mars-loner not visible in DNA tab`);
+      if (!patchBarVisible || !bassPatchVisible || !keysPatchVisible || !saveBassVisible || !saveKeysVisible) {
+        failures.push(`${vp.name} relocated patch selector or save stem controls missing in DNA tab`);
+      }
 
       // Quick Paste chord line
       await page.locator('[data-testid="chord-paste-input"]').fill('| Cmaj7 | Am7 | Fmaj7 | G6 |');
@@ -419,7 +431,7 @@ async function runAudit() {
       }
       await checkOverflow(page, vp.name, 'Stems tab', failures);
 
-      // 6. Drawer Tab: FX / SF2 (Groove Feel switch + Humanize slider + load-sf2-btn)
+      // 6. Drawer Tab: FX / SF2 (RotaryDials tap popover + Groove Feel switch + Humanize slider + load-sf2-btn)
       await page.locator('[data-testid="drawer-tab-fx"]').click();
       await page.waitForTimeout(150);
       await page.locator('[data-testid="feel-tight"]').click();
@@ -427,19 +439,56 @@ async function runAudit() {
       await page.locator('[data-testid="feel-neo-soul"]').click();
       const neoPressed = await page.locator('[data-testid="feel-neo-soul"]').getAttribute('aria-pressed');
       await page.locator('[data-testid="feel-laid-back-68"]').click();
+
+      // Verify 3 RotaryDials visible & tap Humanize dial to open numeric -/+ popover
+      const grooveDialVisible = await page.locator('[data-testid="dial-groove-feel"]').isVisible();
+      const swingDialVisible = await page.locator('[data-testid="dial-swing"]').isVisible();
+      const humDialVisible = await page.locator('[data-testid="dial-humanize"]').isVisible();
+      await page.locator('[data-testid="dial-humanize"]').click();
+      await page.waitForTimeout(100);
+      const popoverVisible = await page.locator('[data-testid="popover-humanize"]').isVisible();
+      const humBeforeInc = (await page.locator('[data-testid="humanize-readout"]').innerText()).trim();
+      await page.locator('[data-testid="dial-humanize-inc"]').click();
+      await page.waitForTimeout(80);
+      const humAfterInc = (await page.locator('[data-testid="humanize-readout"]').innerText()).trim();
       const humSlider = page.locator('[data-testid="humanize-slider"]');
       await humSlider.fill('72');
       await humSlider.dispatchEvent('input');
       const humReadout = (await page.locator('[data-testid="humanize-readout"]').innerText()).trim();
+      if (vp.name === 'iPad') {
+        const dialTargets = await page.evaluate(() =>
+          [
+            '[data-testid="dial-humanize-dec"]',
+            '[data-testid="dial-humanize-inc"]',
+            '[data-testid="dial-humanize-done"]',
+          ].map((sel) => {
+            const r = document.querySelector(sel)?.getBoundingClientRect();
+            return { sel, height: r ? Math.round(r.height) : 0 };
+          })
+        );
+        console.log(`[AUDIT][iPad] RotaryDial popover targets:`, JSON.stringify(dialTargets));
+        for (const t of dialTargets) {
+          if (t.height < 44) failures.push(`iPad RotaryDial target < 44px: ${t.sel} (${t.height}px)`);
+        }
+      }
+      await page.locator('[data-testid="dial-humanize-done"]').click();
+      await page.waitForTimeout(80);
+
       const sf2Visible = await page.locator('[data-testid="load-sf2-btn"]').isVisible();
       const sf2DrumsVisible = await page.locator('[data-testid="load-sf2-drums-btn"]').isVisible();
       const sf2BassVisible = await page.locator('[data-testid="load-sf2-bass-btn"]').isVisible();
       const sf2KeysVisible = await page.locator('[data-testid="load-sf2-keys-btn"]').isVisible();
       const sf2RamText = (await page.locator('[data-testid="sf2-total-ram"]').innerText()).trim();
+      const headerRamText = (await page.locator('[data-testid="open-fx-btn"]').innerText()).trim();
       console.log(
-        `[AUDIT][${vp.name}] FX tab feel tight=${tightPressed}, neo=${neoPressed}, humanize=${humReadout}, sf2=[master:${sf2Visible}, drums:${sf2DrumsVisible}, bass:${sf2BassVisible}, keys:${sf2KeysVisible}], ram="${sf2RamText}"`
+        `[AUDIT][${vp.name}] FX tab dials=[groove:${grooveDialVisible}, swing:${swingDialVisible}, hum:${humDialVisible}], popover=${popoverVisible} (${humBeforeInc}->${humAfterInc}->${humReadout}), feel tight=${tightPressed}, neo=${neoPressed}, sf2=[master:${sf2Visible}, drums:${sf2DrumsVisible}, bass:${sf2BassVisible}, keys:${sf2KeysVisible}], ram="${sf2RamText}", header="${headerRamText}"`
       );
       if (
+        !grooveDialVisible ||
+        !swingDialVisible ||
+        !humDialVisible ||
+        !popoverVisible ||
+        humBeforeInc === humAfterInc ||
         tightPressed !== 'true' ||
         neoPressed !== 'true' ||
         humReadout !== '72%' ||
@@ -447,9 +496,10 @@ async function runAudit() {
         !sf2DrumsVisible ||
         !sf2BassVisible ||
         !sf2KeysVisible ||
-        !sf2RamText.includes('Total SF2:')
+        !sf2RamText.includes('Total SF2:') ||
+        !headerRamText.includes('SF2 RAM:')
       ) {
-        failures.push(`${vp.name} FX tab checks failed`);
+        failures.push(`${vp.name} FX tab / RotaryDial checks failed`);
       }
       await checkOverflow(page, vp.name, 'FX tab', failures);
       if (vp.name === 'iPad') {

@@ -17,12 +17,15 @@ import {
   Sf2Metadata,
   Sf2Slot,
 } from '../storage/sf2Store';
+import { RotaryDial } from './RotaryDial';
 
 interface MixerFxRackProps {
   grooveFeel: GrooveFeelId;
   onChangeGrooveFeel: (feel: GrooveFeelId) => void;
   autoFill: boolean;
   onToggleAutoFill: () => void;
+  swing: number;
+  onChangeSwing: (val: number) => void;
   humanize: number;
   onChangeHumanize: (val: number) => void;
   reverb: number;
@@ -52,9 +55,9 @@ const SF2_SLOT_DEFS: Array<{
   {
     slot: 'drums',
     label: 'Drums .sf2',
-    accentClass: 'text-[#FBBF24]',
-    borderClass: 'border-[#F59E0B]/50',
-    bgClass: 'bg-[#F59E0B]/15 hover:bg-[#F59E0B]/25',
+    accentClass: 'text-[#F1B65A]',
+    borderClass: 'border-[#D9912A]/45',
+    bgClass: 'bg-[#D9912A]/14 hover:bg-[#D9912A]/24',
     btnTestId: 'load-sf2-drums-btn',
     clearTestId: 'clear-sf2-drums-btn',
     nameTestId: 'sf2-name-drums',
@@ -62,9 +65,9 @@ const SF2_SLOT_DEFS: Array<{
   {
     slot: 'bass',
     label: 'Bass .sf2',
-    accentClass: 'text-[#7DD3FC]',
-    borderClass: 'border-[#38BDF8]/50',
-    bgClass: 'bg-[#38BDF8]/15 hover:bg-[#38BDF8]/25',
+    accentClass: 'text-[#67BDF2]',
+    borderClass: 'border-[#3B9EDB]/45',
+    bgClass: 'bg-[#3B9EDB]/14 hover:bg-[#3B9EDB]/24',
     btnTestId: 'load-sf2-bass-btn',
     clearTestId: 'clear-sf2-bass-btn',
     nameTestId: 'sf2-name-bass',
@@ -72,9 +75,9 @@ const SF2_SLOT_DEFS: Array<{
   {
     slot: 'keys',
     label: 'Piano .sf2',
-    accentClass: 'text-[#D8B4FE]',
-    borderClass: 'border-[#A855F7]/50',
-    bgClass: 'bg-[#A855F7]/15 hover:bg-[#A855F7]/25',
+    accentClass: 'text-[#C9ACF7]',
+    borderClass: 'border-[#9D6FE8]/45',
+    bgClass: 'bg-[#9D6FE8]/14 hover:bg-[#9D6FE8]/24',
     btnTestId: 'load-sf2-keys-btn',
     clearTestId: 'clear-sf2-keys-btn',
     nameTestId: 'sf2-name-keys',
@@ -84,7 +87,7 @@ const SF2_SLOT_DEFS: Array<{
     label: 'Master Fallback .sf2',
     accentClass: 'text-[#22C55E]',
     borderClass: 'border-[#22C55E]/40',
-    bgClass: 'bg-[#22C55E]/10 hover:bg-[#22C55E]/20',
+    bgClass: 'bg-[#22C55E]/12 hover:bg-[#22C55E]/22',
     btnTestId: 'load-sf2-btn',
     clearTestId: 'clear-sf2-btn',
     nameTestId: 'sf2-name',
@@ -96,6 +99,8 @@ export function MixerFxRack({
   onChangeGrooveFeel,
   autoFill,
   onToggleAutoFill,
+  swing,
+  onChangeSwing,
   humanize,
   onChangeHumanize,
   reverb,
@@ -117,6 +122,12 @@ export function MixerFxRack({
   const totalSf2Mb = (totalSf2Bytes / (1024 * 1024)).toFixed(totalSf2Bytes > 0 ? 1 : 0);
   const showRamWarning = totalSf2Bytes > SF2_RAM_WARNING_BYTES;
 
+  const activeFeelIndex = Math.max(
+    0,
+    GROOVE_FEEL_OPTIONS.findIndex((o) => o.id === grooveFeel)
+  );
+  const activeFeel = GROOVE_FEEL_OPTIONS[activeFeelIndex] ?? GROOVE_FEEL_OPTIONS[0];
+
   const fxControls = [
     {
       id: 'reverb',
@@ -126,7 +137,7 @@ export function MixerFxRack({
       value: reverb,
       onChange: onChangeReverb,
       colorClass: 'studio-slider-keys',
-      textColor: 'text-[#D8B4FE]',
+      textColor: 'text-[#C9ACF7]',
     },
     {
       id: 'chorus',
@@ -136,7 +147,7 @@ export function MixerFxRack({
       value: chorus,
       onChange: onChangeChorus,
       colorClass: 'studio-slider-bass',
-      textColor: 'text-[#7DD3FC]',
+      textColor: 'text-[#67BDF2]',
     },
     {
       id: 'tone',
@@ -146,7 +157,7 @@ export function MixerFxRack({
       value: tone,
       onChange: onChangeTone,
       colorClass: 'studio-slider-drums',
-      textColor: 'text-[#FBBF24]',
+      textColor: 'text-[#F1B65A]',
     },
   ];
 
@@ -160,25 +171,96 @@ export function MixerFxRack({
 
   return (
     <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
-      {/* Humanizer v2 — Band Feel Engine */}
-      <div className="rounded-xl border border-[#22C55E]/25 bg-[#232326] p-3 lg:col-span-6">
+      {/* Session Player Performance Header with 3 Tap-to-Edit Rotary Dials */}
+      <div className="rounded-2xl border border-[#22C55E]/22 bg-[#14161B] p-3 lg:col-span-6">
         <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Waves className="h-4 w-4 text-[#22C55E]" />
             <h2 className="text-xs font-semibold uppercase tracking-[0.14em] text-[#E4E4E7]">
-              Humanizer v2 · Band Feel Engine
+              Session Player · Humanizer v2
             </h2>
           </div>
-          <span className="font-lcd rounded border border-[#22C55E]/40 bg-[#22C55E]/10 px-2 py-0.5 text-[10px] font-bold text-[#22C55E]">
-            AUDIO + MIDI PARITY
+          <span className="font-lcd rounded border border-[#22C55E]/35 bg-[#22C55E]/10 px-2 py-0.5 text-[10px] font-bold text-[#22C55E]">
+            TAP DIAL TO EDIT
           </span>
         </div>
 
-        {/* Groove Pocket Profiles */}
+        {/* 3 Sleek SVG Rotary Dials */}
+        <div className="mb-3 grid grid-cols-3 gap-2">
+          <RotaryDial
+            label="Groove Feel"
+            value={activeFeelIndex}
+            min={0}
+            max={GROOVE_FEEL_OPTIONS.length - 1}
+            step={1}
+            accent="#9D6FE8"
+            displayValue={`±${activeFeel.maxJitterMs}`}
+            subtitle={activeFeel.label}
+            dialTestId="dial-groove-feel"
+            readoutTestId="groove-feel-readout"
+            popoverTestId="popover-groove-feel"
+            decTestId="dial-groove-feel-dec"
+            incTestId="dial-groove-feel-inc"
+            doneTestId="dial-groove-feel-done"
+            selectedOptionId={grooveFeel}
+            onSelectOption={(id) => onChangeGrooveFeel(id as GrooveFeelId)}
+            options={GROOVE_FEEL_OPTIONS.map((o) => ({
+              id: o.id,
+              label: o.label,
+              caption: `±${o.maxJitterMs} ms`,
+            }))}
+            onChange={(idx) => {
+              const opt = GROOVE_FEEL_OPTIONS[Math.round(idx)];
+              if (opt) onChangeGrooveFeel(opt.id);
+            }}
+          />
+
+          <RotaryDial
+            label="Swing"
+            value={swing}
+            min={0}
+            max={100}
+            step={1}
+            unit="%"
+            accent="#3B9EDB"
+            subtitle="Groove pocket"
+            dialTestId="dial-swing"
+            readoutTestId="swing-readout"
+            sliderTestId="fx-swing-slider"
+            popoverTestId="popover-swing"
+            decTestId="dial-swing-dec"
+            incTestId="dial-swing-inc"
+            doneTestId="dial-swing-done"
+            sliderClassName="studio-slider-bass"
+            onChange={onChangeSwing}
+          />
+
+          <RotaryDial
+            label="Humanize"
+            value={humanize}
+            min={0}
+            max={100}
+            step={1}
+            unit="%"
+            accent="#22C55E"
+            subtitle="Timing & vel"
+            dialTestId="dial-humanize"
+            readoutTestId="humanize-readout"
+            sliderTestId="humanize-slider"
+            popoverTestId="popover-humanize"
+            decTestId="dial-humanize-dec"
+            incTestId="dial-humanize-inc"
+            doneTestId="dial-humanize-done"
+            sliderClassName="studio-slider-accent"
+            onChange={onChangeHumanize}
+          />
+        </div>
+
+        {/* Direct Groove Pocket Pills + Auto Fill Toggle */}
         <div
-          className="mb-3 grid grid-cols-1 gap-1.5 sm:grid-cols-3"
+          className="mb-2.5 grid grid-cols-1 gap-1.5 sm:grid-cols-4"
           role="group"
-          aria-label="Groove pocket feel"
+          aria-label="Groove pocket feel presets"
         >
           {GROOVE_FEEL_OPTIONS.map((opt) => {
             const selected = grooveFeel === opt.id;
@@ -189,72 +271,43 @@ export function MixerFxRack({
                 data-testid={`feel-${opt.id}`}
                 aria-pressed={selected}
                 onClick={() => onChangeGrooveFeel(opt.id)}
-                className={`flex min-h-[44px] flex-col items-start justify-center rounded-xl border px-2.5 py-2 text-left transition active:scale-[0.98] ${
+                className={`flex min-h-[44px] flex-col items-start justify-center rounded-xl border px-2.5 py-1.5 text-left transition active:scale-[0.98] ${
                   selected
-                    ? 'border-[#22C55E] bg-[#22C55E]/15 text-[#F8FAFC]'
-                    : 'border-white/[0.09] bg-[#111214] text-[#A1A1AA] hover:border-white/25 hover:text-white'
+                    ? 'border-[#22C55E]/80 bg-[#22C55E]/15 text-[#F8FAFC]'
+                    : 'border-white/[0.08] bg-[#0E0F12] text-[#9BA1AE] hover:border-white/20 hover:text-white'
                 }`}
               >
-                <span className="text-xs font-bold">{opt.label}</span>
-                <span className="font-lcd text-[10px] opacity-80">±{opt.maxJitterMs} ms</span>
+                <span className="truncate text-[11px] font-bold">{opt.label}</span>
+                <span className="font-lcd text-[9px] opacity-80">±{opt.maxJitterMs} ms</span>
               </button>
             );
           })}
-        </div>
 
-        {/* Humanize Amount + Auto Fill */}
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
-          <div className="rounded-xl border border-white/[0.09] bg-[#111214] px-3 py-2 sm:col-span-8">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-bold tracking-wider text-[#E4E4E7]">
-                HUMANIZE AMOUNT
-              </span>
-              <span
-                data-testid="humanize-readout"
-                className="font-lcd text-sm font-bold text-[#22C55E]"
-              >
-                {humanize}%
-              </span>
-            </div>
-            <input
-              type="range"
-              data-testid="humanize-slider"
-              aria-label="HUMANIZE"
-              min={0}
-              max={100}
-              value={humanize}
-              onChange={(e) => onChangeHumanize(Number(e.target.value))}
-              className="studio-slider studio-slider-accent"
-            />
-          </div>
-
-          <div className="flex items-stretch sm:col-span-4">
-            <button
-              type="button"
-              data-testid="fx-auto-fill-toggle"
-              aria-pressed={autoFill}
-              onClick={onToggleAutoFill}
-              className={`flex min-h-[44px] w-full flex-col items-center justify-center gap-1 rounded-xl border px-2 text-xs font-bold transition active:scale-95 ${
-                autoFill
-                  ? 'border-[#F59E0B]/70 bg-[#F59E0B]/20 text-[#FBBF24]'
-                  : 'border-white/[0.09] bg-[#111214] text-[#A1A1AA]'
-              }`}
-            >
-              <Sparkles className="h-4 w-4" />
-              <span>Auto Fill: {autoFill ? 'ON' : 'OFF'}</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            data-testid="fx-auto-fill-toggle"
+            aria-pressed={autoFill}
+            onClick={onToggleAutoFill}
+            className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl border px-2 text-[11px] font-bold transition active:scale-95 ${
+              autoFill
+                ? 'border-[#D9912A]/70 bg-[#D9912A]/18 text-[#F1B65A]'
+                : 'border-white/[0.08] bg-[#0E0F12] text-[#9BA1AE]'
+            }`}
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span>Fill: {autoFill ? 'ON' : 'OFF'}</span>
+          </button>
         </div>
 
         {/* Live Feature Indicators */}
-        <div className="mt-2.5 flex flex-wrap gap-1.5">
+        <div className="flex flex-wrap gap-1.5">
           {bandFeelChips.map((chip) => (
             <span
               key={chip.label}
               className={`font-lcd rounded-md border px-2 py-0.5 text-[10px] ${
                 chip.active
-                  ? 'border-[#22C55E]/40 bg-[#22C55E]/10 text-[#86EFAC]'
-                  : 'border-white/[0.08] bg-[#111214] text-[#71717A]'
+                  ? 'border-[#22C55E]/35 bg-[#22C55E]/10 text-[#86EFAC]'
+                  : 'border-white/[0.07] bg-[#0E0F12] text-[#6B7280]'
               }`}
             >
               {chip.active ? '● ' : '○ '}
@@ -267,9 +320,9 @@ export function MixerFxRack({
       {/* Master FX & Per-Track SoundFont (.SF2) Slots */}
       <div className="flex flex-col gap-3 lg:col-span-6">
         {/* Master FX */}
-        <div className="rounded-xl border border-white/[0.09] bg-[#232326] p-3">
+        <div className="rounded-2xl border border-white/[0.08] bg-[#14161B] p-3">
           <div className="mb-2 flex items-center gap-2">
-            <Sliders className="h-4 w-4 text-[#38BDF8]" />
+            <Sliders className="h-4 w-4 text-[#3B9EDB]" />
             <h2 className="text-xs font-semibold uppercase tracking-[0.14em] text-[#E4E4E7]">
               Master FX
             </h2>
@@ -278,7 +331,7 @@ export function MixerFxRack({
             {fxControls.map((ctrl) => (
               <div
                 key={ctrl.id}
-                className="rounded-xl border border-white/[0.09] bg-[#111214] px-3 py-2"
+                className="rounded-xl border border-white/[0.08] bg-[#0E0F12] px-3 py-2"
               >
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-bold tracking-wider text-[#E4E4E7]">
@@ -307,10 +360,10 @@ export function MixerFxRack({
         </div>
 
         {/* Per-Track SoundFont (.SF2) Slots + iPad Safari RAM Guard */}
-        <div className="rounded-xl border border-white/[0.09] bg-[#232326] p-3">
+        <div className="rounded-2xl border border-white/[0.08] bg-[#14161B] p-3">
           <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <HardDrive className="h-4 w-4 text-[#A855F7]" />
+              <HardDrive className="h-4 w-4 text-[#9D6FE8]" />
               <h2 className="text-xs font-semibold uppercase tracking-[0.14em] text-[#E4E4E7]">
                 SoundFont Slots ({engineMode})
               </h2>
@@ -320,7 +373,7 @@ export function MixerFxRack({
               className={`font-lcd rounded border px-2 py-0.5 text-[10px] font-bold ${
                 showRamWarning
                   ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
-                  : 'border-white/[0.09] bg-[#111214] text-[#A1A1AA]'
+                  : 'border-white/[0.08] bg-[#0E0F12] text-[#9BA1AE]'
               }`}
             >
               Total SF2: {totalSf2Mb} MB
@@ -350,14 +403,14 @@ export function MixerFxRack({
               return (
                 <div
                   key={def.slot}
-                  className="flex flex-col gap-1.5 rounded-xl border border-white/[0.09] bg-[#111214] p-2.5"
+                  className="flex flex-col gap-1.5 rounded-xl border border-white/[0.08] bg-[#0E0F12] p-2.5"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className={`text-[11px] font-bold ${def.accentClass}`}>
                       {def.label}
                     </span>
                     {meta && (
-                      <span className="font-lcd rounded border border-white/[0.09] bg-[#1C1C1E] px-1.5 py-0.5 text-[10px] text-[#E4E4E7]">
+                      <span className="font-lcd rounded border border-white/[0.08] bg-[#181A20] px-1.5 py-0.5 text-[10px] text-[#E4E4E7]">
                         {formatByteSize(meta.size)}
                       </span>
                     )}
@@ -393,7 +446,7 @@ export function MixerFxRack({
                         data-testid={def.clearTestId}
                         onClick={() => onClearSf2(def.slot)}
                         aria-label={`Clear ${def.label}`}
-                        className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-white/[0.09] bg-[#1C1C1E] px-2 text-rose-300 transition hover:border-rose-500/50"
+                        className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-white/[0.08] bg-[#181A20] px-2 text-rose-300 transition hover:border-rose-500/50"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -403,7 +456,7 @@ export function MixerFxRack({
                   <div className="flex items-center justify-between gap-2 text-[10px]">
                     <span
                       data-testid={def.nameTestId}
-                      className="font-lcd truncate text-[#A1A1AA]"
+                      className="font-lcd truncate text-[#9BA1AE]"
                     >
                       {meta
                         ? meta.name

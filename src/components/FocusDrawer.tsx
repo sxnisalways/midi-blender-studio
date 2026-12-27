@@ -31,11 +31,11 @@ const TAB_ITEMS: {
   accentClass: string;
   icon: typeof Drum;
 }[] = [
-  { id: 'drums', label: 'Drum Editor', accentClass: 'text-[#F59E0B]', icon: Drum },
-  { id: 'dna', label: 'Chords & DNA', accentClass: 'text-[#A855F7]', icon: Sparkles },
+  { id: 'drums', label: 'Drum Editor', accentClass: 'text-[#D9912A]', icon: Drum },
+  { id: 'dna', label: 'Chords & DNA', accentClass: 'text-[#9D6FE8]', icon: Sparkles },
   { id: 'stems', label: 'Stems', accentClass: 'text-[#22C55E]', icon: Library },
-  { id: 'projects', label: 'Projects', accentClass: 'text-[#38BDF8]', icon: FolderOpen },
-  { id: 'fx', label: 'FX / SF2', accentClass: 'text-[#38BDF8]', icon: SlidersHorizontal },
+  { id: 'projects', label: 'Projects', accentClass: 'text-[#3B9EDB]', icon: FolderOpen },
+  { id: 'fx', label: 'FX / SF2', accentClass: 'text-[#3B9EDB]', icon: SlidersHorizontal },
 ];
 
 export function FocusDrawer({
@@ -83,10 +83,10 @@ export function FocusDrawer({
   return (
     <section
       aria-label="Track editor focus drawer"
-      className="overflow-hidden rounded-2xl border border-white/[0.09] bg-[#1C1C1E]"
+      className="studio-glass overflow-hidden rounded-2xl border"
     >
       {/* Single-Row Scrollable Tab Header + Collapse Control Outside Tablist */}
-      <div className="flex items-center justify-between gap-2 border-b border-white/[0.09] bg-[#232326] px-2">
+      <div className="flex items-center justify-between gap-2 border-b border-white/[0.08] bg-[#14161B]/90 px-2">
         <div
           role="tablist"
           aria-label="Focus drawer tabs"
@@ -114,8 +114,8 @@ export function FocusDrawer({
                 }}
                 className={`focus-tab inline-flex min-h-[46px] shrink-0 items-center gap-1.5 whitespace-nowrap px-3 text-xs font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-white ${
                   selected
-                    ? `${item.accentClass} bg-[#1C1C1E]`
-                    : 'text-[#A1A1AA] hover:text-[#F8FAFC]'
+                    ? `${item.accentClass} bg-[#181A20]`
+                    : 'text-[#9BA1AE] hover:text-[#F8FAFC]'
                 }`}
               >
                 <Icon className="h-3.5 w-3.5 shrink-0" />
@@ -126,7 +126,7 @@ export function FocusDrawer({
                   </span>
                 )}
                 {item.id === 'projects' && projectCount > 0 && (
-                  <span className="font-lcd rounded-full bg-[#38BDF8]/20 px-1.5 py-0 text-[10px] font-bold text-[#38BDF8]">
+                  <span className="font-lcd rounded-full bg-[#3B9EDB]/20 px-1.5 py-0 text-[10px] font-bold text-[#67BDF2]">
                     {projectCount}
                   </span>
                 )}
@@ -141,7 +141,7 @@ export function FocusDrawer({
           aria-label={collapsed ? 'Expand focus drawer' : 'Collapse focus drawer'}
           aria-expanded={!collapsed}
           onClick={onToggleCollapsed}
-          className="inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-xl border border-white/[0.09] bg-[#111214] text-[#A1A1AA] transition hover:text-white active:scale-95"
+          className="inline-flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-xl border border-white/[0.08] bg-[#0E0F12] text-[#9BA1AE] transition hover:text-white active:scale-95"
         >
           {collapsed ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
         </button>

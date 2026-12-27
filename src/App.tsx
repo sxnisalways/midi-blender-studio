@@ -52,8 +52,10 @@ import {
 import {
   clearSf2,
   getAllSf2Metadata,
+  getTotalSf2Bytes,
   loadSf2,
   saveSf2,
+  SF2_RAM_WARNING_BYTES,
   SF2_SLOTS,
   Sf2Metadata,
   Sf2Slot,
@@ -1359,8 +1361,12 @@ export function App() {
     updateActiveSection((sec) => ({ ...sec, autoFill: !sec.autoFill }));
   }, [updateActiveSection]);
 
+  const totalSf2Bytes = getTotalSf2Bytes(sf2MetaBySlot);
+  const sf2TotalMb = (totalSf2Bytes / (1024 * 1024)).toFixed(totalSf2Bytes > 0 ? 1 : 0);
+  const sf2RamWarning = totalSf2Bytes > SF2_RAM_WARNING_BYTES;
+
   return (
-    <div className="min-h-screen overflow-x-hidden bg-[#111214] text-[#F8FAFC]">
+    <div className="min-h-screen overflow-x-hidden bg-[#0E0F12] text-[#F8FAFC]">
       <TransportBar
         isPlaying={isPlaying}
         isCountingIn={isCountingIn}
@@ -1387,6 +1393,8 @@ export function App() {
         bars={bars}
         onChangeBars={handleChangeBars}
         engineMode={engineMode}
+        sf2TotalMb={sf2TotalMb}
+        sf2RamWarning={sf2RamWarning}
         onExportMidi={handleExportMidi}
         onOpenDna={() => handleOpenDrawerTab('dna')}
         onOpenFx={() => handleOpenDrawerTab('fx')}
@@ -1460,6 +1468,7 @@ export function App() {
               autoFill={autoFill}
               onToggleAutoFill={handleToggleAutoFill}
               onTogglePad={handleTogglePad}
+              onSaveStem={() => handleSaveStem('drums')}
             />
           }
           dnaPanel={
@@ -1474,6 +1483,11 @@ export function App() {
               sectionBars={activeSection?.bars ?? 4}
               currentBar={currentBar}
               selectedChordBar={selectedChordBar}
+              bassPatch={bassPatch}
+              keysPatch={keysPatch}
+              onChangeBassPatch={setBassPatch}
+              onChangeKeysPatch={setKeysPatch}
+              onSaveStem={(track) => handleSaveStem(track)}
               onSelectChordBar={setSelectedChordBar}
               onUpdateChord={handleUpdateChord}
               onApplyChordList={handleApplyChordList}
@@ -1513,6 +1527,8 @@ export function App() {
               onChangeGrooveFeel={handleChangeGrooveFeel}
               autoFill={autoFill}
               onToggleAutoFill={handleToggleAutoFill}
+              swing={swing}
+              onChangeSwing={setSwing}
               humanize={humanize}
               onChangeHumanize={setHumanize}
               reverb={reverb}

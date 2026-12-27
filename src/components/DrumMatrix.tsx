@@ -1,4 +1,4 @@
-import { LayoutGrid, Sparkles } from 'lucide-react';
+import { BookmarkPlus, LayoutGrid, Sparkles } from 'lucide-react';
 import {
   DRUM_LANES,
   DrumLane,
@@ -15,6 +15,7 @@ interface DrumMatrixProps {
   autoFill: boolean;
   onToggleAutoFill: () => void;
   onTogglePad: (lane: DrumLane, stepIndex: number) => void;
+  onSaveStem?: () => void;
 }
 
 const LANE_COLORS: Record<DrumLane, { active: string; accent: string }> = {
@@ -61,6 +62,7 @@ export function DrumMatrix({
   autoFill,
   onToggleAutoFill,
   onTogglePad,
+  onSaveStem,
 }: DrumMatrixProps) {
   const stepsPerBar = getStepsPerBar(timeSig);
   const stepIndices = Array.from({ length: stepsPerBar }, (_, i) => i);
@@ -69,32 +71,46 @@ export function DrumMatrix({
     <div data-testid="drum-matrix" data-steps={stepsPerBar}>
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <LayoutGrid className="h-4 w-4 text-[#F59E0B]" />
-          <h2 className="text-xs font-semibold uppercase tracking-[0.14em] text-[#A1A1AA]">
+          <LayoutGrid className="h-4 w-4 text-[#D9912A]" />
+          <h2 className="text-xs font-semibold uppercase tracking-[0.14em] text-[#9BA1AE]">
             Drum Editor
           </h2>
-          <span className="font-lcd rounded border border-white/[0.09] bg-[#111214] px-2 py-0.5 text-[10px] font-bold text-[#FBBF24]">
+          <span className="font-lcd rounded border border-white/[0.08] bg-[#0E0F12] px-2 py-0.5 text-[10px] font-bold text-[#F1B65A]">
             {timeSig} · {stepsPerBar} STEPS
           </span>
-          <span className="font-lcd hidden text-[10px] text-[#A1A1AA] sm:inline">
+          <span className="font-lcd hidden text-[10px] text-[#9BA1AE] sm:inline">
             {timeSig === '6/8' ? '1-2-3 | 4-5-6' : '1 | 2 | 3 | 4'}
           </span>
         </div>
 
-        <button
-          type="button"
-          data-testid="auto-fill-toggle"
-          aria-pressed={autoFill}
-          onClick={onToggleAutoFill}
-          className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition active:scale-95 ${
-            autoFill
-              ? 'border-[#F59E0B]/70 bg-[#F59E0B]/20 text-[#FBBF24]'
-              : 'border-white/[0.09] bg-[#111214] text-[#A1A1AA] hover:text-white'
-          }`}
-        >
-          <Sparkles className="h-3.5 w-3.5" />
-          <span>Auto Fill Bar 4: {autoFill ? 'ON' : 'OFF'}</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {onSaveStem && (
+            <button
+              type="button"
+              data-testid="save-stem-drums-btn"
+              aria-label="Save Drums stem"
+              onClick={onSaveStem}
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#0E0F12] px-3 text-xs font-semibold text-[#E4E4E7] transition hover:border-[#D9912A]/60 hover:text-white active:scale-95"
+            >
+              <BookmarkPlus className="h-3.5 w-3.5 text-[#D9912A]" />
+              <span>Save Stem</span>
+            </button>
+          )}
+          <button
+            type="button"
+            data-testid="auto-fill-toggle"
+            aria-pressed={autoFill}
+            onClick={onToggleAutoFill}
+            className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition active:scale-95 ${
+              autoFill
+                ? 'border-[#D9912A]/70 bg-[#D9912A]/18 text-[#F1B65A]'
+                : 'border-white/[0.08] bg-[#0E0F12] text-[#9BA1AE] hover:text-white'
+            }`}
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span>Auto Fill Bar 4: {autoFill ? 'ON' : 'OFF'}</span>
+          </button>
+        </div>
       </div>
 
       {/* Step Ruler */}

@@ -51,7 +51,7 @@ export function SectionBar({
     <section
       data-testid="section-bar"
       aria-label="Song sections arrangement bar"
-      className="flex min-w-0 items-center gap-2 overflow-hidden rounded-2xl border border-white/[0.09] bg-[#1C1C1E] px-2.5 py-1.5"
+      className="studio-glass flex min-w-0 items-center gap-2 overflow-hidden rounded-2xl border px-2.5 py-1.5"
     >
       {/* Playback Mode Toggle (Loop Section vs Song Mode) */}
       <button
@@ -59,10 +59,10 @@ export function SectionBar({
         data-testid="playback-mode-toggle"
         aria-pressed={playbackMode === 'song'}
         onClick={onTogglePlaybackMode}
-        className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition active:scale-95 ${
+        className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition active:scale-95 ${
           playbackMode === 'song'
-            ? 'border-[#22C55E] bg-[#22C55E]/20 text-[#22C55E]'
-            : 'border-white/[0.12] bg-[#232326] text-[#E4E4E7] hover:border-white/25'
+            ? 'border-[#22C55E]/70 bg-[#22C55E]/15 text-[#4ADE80]'
+            : 'border-white/[0.1] bg-[#191B21] text-[#D4D8E1] hover:border-white/25'
         }`}
       >
         {playbackMode === 'song' ? (
@@ -75,7 +75,7 @@ export function SectionBar({
         </span>
       </button>
 
-      {/* Scrollable Section Chips */}
+      {/* Scrollable Rounded Hairline Section Pills */}
       <div className="studio-scroll flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
         {sections.map((section, idx) => {
           const isActive = section.id === activeSectionId;
@@ -86,16 +86,17 @@ export function SectionBar({
               data-testid={`section-chip-${idx}`}
               data-active={isActive ? 'true' : 'false'}
               onClick={() => onSelectSection(section.id)}
-              className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition active:scale-95 ${
+              className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold transition active:scale-95 ${
                 isActive
                   ? isPlaying && playbackMode === 'song'
-                    ? 'border-[#22C55E] bg-[#22C55E]/20 text-[#4ADE80] shadow-[0_0_12px_rgba(34,197,94,0.28)]'
-                    : 'border-[#A855F7] bg-[#A855F7]/20 text-[#D8B4FE]'
-                  : 'border-white/[0.09] bg-[#232326] text-[#A1A1AA] hover:border-white/25 hover:text-[#F8FAFC]'
+                    ? 'border-[#22C55E]/80 bg-[#22C55E]/18 text-[#4ADE80] shadow-[0_0_12px_rgba(34,197,94,0.24)]'
+                    : 'border-[#9D6FE8]/80 bg-[#9D6FE8]/18 text-[#D8C5FA]'
+                  : 'border-white/[0.08] bg-[#0E0F12]/70 text-[#9BA1AE] hover:border-white/20 hover:text-[#F8FAFC]'
               }`}
             >
               <span className="whitespace-nowrap">{section.name}</span>
-              <span className="font-lcd rounded bg-[#111214]/80 px-1.5 py-0.5 text-[10px] font-bold">
+              <span className="opacity-50" aria-hidden="true">·</span>
+              <span className="font-lcd text-[11px] font-bold opacity-90">
                 {section.bars}
               </span>
             </button>
@@ -107,7 +108,7 @@ export function SectionBar({
           data-testid="add-section-btn"
           aria-label="Add song section"
           onClick={onAddSection}
-          className="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-xl border border-dashed border-[#A855F7]/50 bg-[#A855F7]/[0.06] px-2.5 text-xs font-semibold text-[#D8B4FE] transition hover:border-[#A855F7] hover:bg-[#A855F7]/15 active:scale-95"
+          className="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-full border border-dashed border-[#9D6FE8]/45 bg-[#9D6FE8]/[0.06] px-3 text-xs font-semibold text-[#C9ACF7] transition hover:border-[#9D6FE8] hover:bg-[#9D6FE8]/15 active:scale-95"
         >
           <Plus className="h-3.5 w-3.5" />
           <span className="hidden sm:inline">Add</span>
@@ -122,7 +123,7 @@ export function SectionBar({
             data-testid="section-bars-toggle"
             aria-label="Toggle section bar length between 4 and 8 bars"
             onClick={() => onToggleSectionBars(activeSection.id)}
-            className="font-lcd hidden min-h-[44px] items-center justify-center rounded-xl border border-white/[0.09] bg-[#232326] px-2.5 text-[11px] font-bold text-[#E4E4E7] transition hover:border-white/25 sm:inline-flex"
+            className="font-lcd hidden min-h-[44px] items-center justify-center rounded-full border border-white/[0.08] bg-[#191B21] px-3 text-[11px] font-bold text-[#D4D8E1] transition hover:border-white/20 sm:inline-flex"
           >
             {activeSection.bars}B
           </button>
@@ -133,7 +134,7 @@ export function SectionBar({
             aria-label="Move section left"
             disabled={activeIdx <= 0}
             onClick={() => onReorderSection(activeSection.id, -1)}
-            className="inline-flex h-[44px] w-[44px] items-center justify-center rounded-xl border border-white/[0.09] bg-[#232326] text-[#A1A1AA] transition hover:text-white disabled:opacity-35"
+            className="inline-flex h-[44px] w-[44px] items-center justify-center rounded-full border border-white/[0.08] bg-[#191B21] text-[#9BA1AE] transition hover:text-white disabled:opacity-35"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
           </button>
@@ -144,7 +145,7 @@ export function SectionBar({
             aria-label="Move section right"
             disabled={activeIdx >= sections.length - 1}
             onClick={() => onReorderSection(activeSection.id, 1)}
-            className="inline-flex h-[44px] w-[44px] items-center justify-center rounded-xl border border-white/[0.09] bg-[#232326] text-[#A1A1AA] transition hover:text-white disabled:opacity-35"
+            className="inline-flex h-[44px] w-[44px] items-center justify-center rounded-full border border-white/[0.08] bg-[#191B21] text-[#9BA1AE] transition hover:text-white disabled:opacity-35"
           >
             <ArrowRight className="h-3.5 w-3.5" />
           </button>
@@ -154,7 +155,7 @@ export function SectionBar({
             data-testid="section-duplicate-btn"
             aria-label="Duplicate active section"
             onClick={() => onDuplicateSection(activeSection.id)}
-            className="inline-flex h-[44px] w-[44px] items-center justify-center rounded-xl border border-white/[0.09] bg-[#232326] text-[#A1A1AA] transition hover:text-white"
+            className="inline-flex h-[44px] w-[44px] items-center justify-center rounded-full border border-white/[0.08] bg-[#191B21] text-[#9BA1AE] transition hover:text-white"
           >
             <Copy className="h-3.5 w-3.5" />
           </button>
@@ -165,7 +166,7 @@ export function SectionBar({
             aria-label="Delete active section"
             disabled={sections.length <= 1}
             onClick={() => onDeleteSection(activeSection.id)}
-            className="inline-flex h-[44px] w-[44px] items-center justify-center rounded-xl border border-white/[0.09] bg-[#232326] text-rose-300 transition hover:border-rose-500/50 disabled:opacity-35"
+            className="inline-flex h-[44px] w-[44px] items-center justify-center rounded-full border border-white/[0.08] bg-[#191B21] text-rose-300 transition hover:border-rose-500/50 disabled:opacity-35"
           >
             <Trash2 className="h-3.5 w-3.5" />
           </button>

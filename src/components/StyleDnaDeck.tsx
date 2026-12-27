@@ -1,6 +1,12 @@
 import { useRef } from 'react';
-import { FileDown, FileUp, Sparkles } from 'lucide-react';
-import { StyleDnaPack } from '../data/styleDna';
+import { BookmarkPlus, FileDown, FileUp, Sparkles } from 'lucide-react';
+import {
+  BASS_PATCHES,
+  BassPatchId,
+  KEYS_PATCHES,
+  KeysPatchId,
+  StyleDnaPack,
+} from '../data/styleDna';
 import { ChordEditor } from './ChordEditor';
 
 interface StyleDnaDeckProps {
@@ -14,6 +20,11 @@ interface StyleDnaDeckProps {
   sectionBars: 4 | 8;
   currentBar: number;
   selectedChordBar: number | null;
+  bassPatch?: BassPatchId;
+  keysPatch?: KeysPatchId;
+  onChangeBassPatch?: (patch: BassPatchId) => void;
+  onChangeKeysPatch?: (patch: KeysPatchId) => void;
+  onSaveStem?: (track: 'bass' | 'keys') => void;
   onSelectChordBar: (idx: number | null) => void;
   onUpdateChord: (barIndex: number, chord: string) => void;
   onApplyChordList: (chords: string[]) => void;
@@ -38,6 +49,11 @@ export function StyleDnaDeck({
   sectionBars,
   currentBar,
   selectedChordBar,
+  bassPatch,
+  keysPatch,
+  onChangeBassPatch,
+  onChangeKeysPatch,
+  onSaveStem,
   onSelectChordBar,
   onUpdateChord,
   onApplyChordList,
@@ -100,13 +116,82 @@ export function StyleDnaDeck({
           <button
             type="button"
             onClick={onExportDna}
-            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-white/[0.09] bg-[#232326] px-3 text-xs font-medium text-[#F8FAFC] transition hover:border-[#A855F7]/60"
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#14161B] px-3 text-xs font-medium text-[#F8FAFC] transition hover:border-[#9D6FE8]/60"
           >
-            <FileDown className="h-3.5 w-3.5 text-[#A855F7]" />
+            <FileDown className="h-3.5 w-3.5 text-[#9D6FE8]" />
             <span>Export DNA</span>
           </button>
         </div>
       </div>
+
+      {/* Relocated Instrument Patch Selectors & Quick Save Stem */}
+      {(onChangeBassPatch || onChangeKeysPatch || onSaveStem) && (
+        <div
+          data-testid="relocated-patch-bar"
+          className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-white/[0.08] bg-[#0E0F12]/80 px-2.5 py-2"
+        >
+          {onChangeBassPatch && bassPatch && (
+            <label className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#14161B] px-2.5 text-[11px] font-semibold text-[#67BDF2]">
+              <span className="text-[#9BA1AE]">Bass</span>
+              <select
+                data-testid="bass-patch-select"
+                aria-label="Bass instrument patch"
+                value={bassPatch}
+                onChange={(e) => onChangeBassPatch(e.target.value as BassPatchId)}
+                className="cursor-pointer bg-transparent font-semibold text-[#67BDF2] focus:outline-none"
+              >
+                {BASS_PATCHES.map((p) => (
+                  <option key={p.id} value={p.id} className="bg-[#181A20] text-[#F8FAFC]">
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {onChangeKeysPatch && keysPatch && (
+            <label className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#14161B] px-2.5 text-[11px] font-semibold text-[#C9ACF7]">
+              <span className="text-[#9BA1AE]">Keys</span>
+              <select
+                data-testid="keys-patch-select"
+                aria-label="Keys or guitar instrument patch"
+                value={keysPatch}
+                onChange={(e) => onChangeKeysPatch(e.target.value as KeysPatchId)}
+                className="cursor-pointer bg-transparent font-semibold text-[#C9ACF7] focus:outline-none"
+              >
+                {KEYS_PATCHES.map((p) => (
+                  <option key={p.id} value={p.id} className="bg-[#181A20] text-[#F8FAFC]">
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {onSaveStem && (
+            <div className="ml-auto flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="save-stem-bass-btn"
+                aria-label="Save Bass stem"
+                onClick={() => onSaveStem('bass')}
+                className="inline-flex min-h-[44px] items-center gap-1 rounded-lg border border-[#3B9EDB]/40 bg-[#3B9EDB]/12 px-2.5 text-[11px] font-semibold text-[#67BDF2] transition hover:bg-[#3B9EDB]/22 active:scale-95"
+              >
+                <BookmarkPlus className="h-3.5 w-3.5" />
+                <span>Save Bass</span>
+              </button>
+              <button
+                type="button"
+                data-testid="save-stem-keys-btn"
+                aria-label="Save Piano / Keys stem"
+                onClick={() => onSaveStem('keys')}
+                className="inline-flex min-h-[44px] items-center gap-1 rounded-lg border border-[#9D6FE8]/40 bg-[#9D6FE8]/12 px-2.5 text-[11px] font-semibold text-[#C9ACF7] transition hover:bg-[#9D6FE8]/22 active:scale-95"
+              >
+                <BookmarkPlus className="h-3.5 w-3.5" />
+                <span>Save Keys</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Preset Pads */}
       <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
