@@ -172,10 +172,55 @@ async function runAudit() {
       // 1. Check 0px overflow & 3 horizontal track rows visible
       await checkOverflow(page, vp.name, '6/8 default', failures);
 
-      for (const rowTestId of ['track-row-drums', 'track-row-bass', 'track-row-keys']) {
+      for (const rowTestId of ['track-row-drums', 'track-row-bass', 'track-row-keys', 'track-row-audio']) {
         const visible = await page.locator(`[data-testid="${rowTestId}"]`).isVisible();
         console.log(`[AUDIT][${vp.name}] ${rowTestId} visible=${visible}`);
         if (!visible) failures.push(`${vp.name} missing visible ${rowTestId}`);
+      }
+
+      // Check row 4 load-audio-loop-btn visible & Piano / Keys label
+      const audioBtnVisible = await page.locator('[data-testid="load-audio-loop-btn"]').isVisible();
+      const keysRowText = await page.locator('[data-testid="track-row-keys"]').innerText();
+      console.log(`[AUDIT][${vp.name}] load-audio-loop-btn visible=${audioBtnVisible}, keysRowHasPiano=${keysRowText.includes('Piano / Keys')}`);
+      if (!audioBtnVisible) failures.push(`${vp.name} missing visible load-audio-loop-btn`);
+      if (!keysRowText.includes('Piano / Keys')) failures.push(`${vp.name} expected 'Piano / Keys' label on row 3`);
+
+      // Check sticky header z-index and opaque background
+      const headerStyle = await page.locator('[data-testid="transport-bar"]').evaluate((el) => {
+        const cs = getComputedStyle(el);
+        return { position: cs.position, zIndex: Number(cs.zIndex || 0), bg: cs.backgroundColor };
+      });
+      console.log(`[AUDIT][${vp.name}] Sticky header style:`, JSON.stringify(headerStyle));
+      if (headerStyle.position !== 'sticky' || headerStyle.zIndex < 40 || headerStyle.bg.includes('rgba(')) {
+        failures.push(`${vp.name} sticky header layering/background invalid: ${JSON.stringify(headerStyle)}`);
+      }
+
+      // Check Half-Time (0.5x) toggle
+      const halfBtn = page.locator('[data-testid="half-time-toggle"]');
+      const halfInit = await halfBtn.getAttribute('aria-pressed');
+      await halfBtn.click();
+      await page.waitForTimeout(80);
+      const halfOn = await halfBtn.getAttribute('aria-pressed');
+      await halfBtn.click();
+      await page.waitForTimeout(80);
+      const halfOff = await halfBtn.getAttribute('aria-pressed');
+      console.log(`[AUDIT][${vp.name}] half-time-toggle: ${halfInit} -> ${halfOn} -> ${halfOff}`);
+      if (halfInit !== 'false' || halfOn !== 'true' || halfOff !== 'false') {
+        failures.push(`${vp.name} half-time-toggle failed: ${halfInit}->${halfOn}->${halfOff}`);
+      }
+
+      // Check BPM stepper reaches 40 (only click on Desktop to keep runtime snappy, verify floor readout)
+      if (vp.name === 'Desktop') {
+        const decBtn = page.locator('[data-testid="bpm-dec-btn"]');
+        const startBpm = Number((await page.locator('[data-testid="bpm-readout"]').innerText()).trim());
+        const clicksNeeded = Math.max(0, startBpm - 40 + 2);
+        await decBtn.evaluate((el, n) => {
+          for (let i = 0; i < n; i++) el.click();
+        }, clicksNeeded);
+        await page.waitForTimeout(100);
+        const minBpm = Number((await page.locator('[data-testid="bpm-readout"]').innerText()).trim());
+        console.log(`[AUDIT][Desktop] BPM floor test: ${startBpm} -> ${minBpm}`);
+        if (minBpm !== 40) failures.push(`Desktop BPM stepper expected floor 40, got ${minBpm}`);
       }
 
       // 2. Check Drum Editor 12 steps in 6/8 & Auto Fill toggle
@@ -205,10 +250,12 @@ async function runAudit() {
           const sels = [
             '[data-testid="play-toggle-btn"]',
             '[data-testid="rewind-btn"]',
+            '[data-testid="half-time-toggle"]',
             '[data-testid="export-mid-btn"]',
             '[data-testid="export-drums-mid-btn"]',
             '[data-testid="export-bass-mid-btn"]',
             '[data-testid="export-keys-mid-btn"]',
+            '[data-testid="load-audio-loop-btn"]',
             '[data-testid="auto-fill-toggle"]',
             '[data-testid="drawer-tab-drums"]',
             '[data-testid="drawer-tab-dna"]',
@@ -292,16 +339,35 @@ async function runAudit() {
       await humSlider.dispatchEvent('input');
       const humReadout = (await page.locator('[data-testid="humanize-readout"]').innerText()).trim();
       const sf2Visible = await page.locator('[data-testid="load-sf2-btn"]').isVisible();
+      const sf2DrumsVisible = await page.locator('[data-testid="load-sf2-drums-btn"]').isVisible();
+      const sf2BassVisible = await page.locator('[data-testid="load-sf2-bass-btn"]').isVisible();
+      const sf2KeysVisible = await page.locator('[data-testid="load-sf2-keys-btn"]').isVisible();
+      const sf2RamText = (await page.locator('[data-testid="sf2-total-ram"]').innerText()).trim();
       console.log(
-        `[AUDIT][${vp.name}] FX tab feel tight=${tightPressed}, neo=${neoPressed}, humanize=${humReadout}, load-sf2 visible=${sf2Visible}`
+        `[AUDIT][${vp.name}] FX tab feel tight=${tightPressed}, neo=${neoPressed}, humanize=${humReadout}, sf2=[master:${sf2Visible}, drums:${sf2DrumsVisible}, bass:${sf2BassVisible}, keys:${sf2KeysVisible}], ram="${sf2RamText}"`
       );
-      if (tightPressed !== 'true' || neoPressed !== 'true' || humReadout !== '72%' || !sf2Visible) {
+      if (
+        tightPressed !== 'true' ||
+        neoPressed !== 'true' ||
+        humReadout !== '72%' ||
+        !sf2Visible ||
+        !sf2DrumsVisible ||
+        !sf2BassVisible ||
+        !sf2KeysVisible ||
+        !sf2RamText.includes('Total SF2:')
+      ) {
         failures.push(`${vp.name} FX tab checks failed`);
       }
       await checkOverflow(page, vp.name, 'FX tab', failures);
       if (vp.name === 'iPad') {
         const fxTargets = await page.evaluate(() =>
-          ['[data-testid="load-sf2-btn"]', '[data-testid="feel-neo-soul"]'].map((sel) => {
+          [
+            '[data-testid="load-sf2-btn"]',
+            '[data-testid="load-sf2-drums-btn"]',
+            '[data-testid="load-sf2-bass-btn"]',
+            '[data-testid="load-sf2-keys-btn"]',
+            '[data-testid="feel-neo-soul"]',
+          ].map((sel) => {
             const r = document.querySelector(sel)?.getBoundingClientRect();
             return { sel, height: r ? Math.round(r.height) : 0 };
           })

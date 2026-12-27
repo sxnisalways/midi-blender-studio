@@ -18,7 +18,9 @@ interface TransportBarProps {
   timeSig: TimeSignature;
   onChangeTimeSig: (sig: TimeSignature) => void;
   bpm: number;
-  onChangeBpm: (bpm: number) => void;
+  onChangeBpm: (bpm: number | ((prev: number) => number)) => void;
+  halfTime: boolean;
+  onToggleHalfTime: () => void;
   musicalKey: MusicalKey;
   onChangeKey: (key: MusicalKey) => void;
   bars: 4 | 8 | 16;
@@ -45,6 +47,8 @@ export function TransportBar({
   onChangeTimeSig,
   bpm,
   onChangeBpm,
+  halfTime,
+  onToggleHalfTime,
   musicalKey,
   onChangeKey,
   bars,
@@ -58,10 +62,15 @@ export function TransportBar({
 }: TransportBarProps) {
   const stepsPerBeat = timeSig === '6/8' ? 2 : 4;
   const beatNumber = Math.floor(currentStep / stepsPerBeat) + 1;
+  const effectiveBpm = halfTime ? bpm * 0.5 : bpm;
 
   return (
-    <header className="sticky top-0 z-30 border-b border-white/[0.09] bg-[#1C1C1E]/95 backdrop-blur-md">
-      <div className="mx-auto flex w-full max-w-[1440px] flex-wrap items-center justify-between gap-2 px-3 py-2 sm:px-4">
+    <header
+      data-testid="transport-bar"
+      style={{ paddingTop: 'max(env(safe-area-inset-top), 0.5rem)' }}
+      className="sticky top-0 z-40 border-b border-white/[0.12] bg-[#1C1C1E] shadow-[0_6px_20px_rgba(0,0,0,0.45)]"
+    >
+      <div className="mx-auto flex w-full max-w-[1440px] flex-wrap items-center justify-between gap-2 px-3 pb-2 sm:px-4">
         {/* Left: Rewind, Play/Stop, LCD Bar.Beat */}
         <div className="flex items-center gap-1.5 sm:gap-2">
           <button
@@ -115,19 +124,20 @@ export function TransportBar({
           </div>
         </div>
 
-        {/* Center: Compact GarageBand LCD Pill (BPM, Time Sig, Key, Bars) */}
+        {/* Center: Compact GarageBand LCD Pill (BPM, Half-Time 0.5x, Time Sig, Key, Bars) */}
         <div className="flex min-h-[44px] flex-wrap items-center gap-1.5 rounded-2xl border border-white/[0.09] bg-[#111214] px-2 py-1">
-          {/* BPM Stepper */}
+          {/* BPM Stepper (40–200) */}
           <div className="inline-flex items-center">
             <button
               type="button"
+              data-testid="bpm-dec-btn"
               aria-label="Decrease BPM"
-              onClick={() => onChangeBpm(Math.max(60, bpm - 1))}
-              className="flex h-9 w-8 items-center justify-center rounded-lg text-[#A1A1AA] hover:bg-[#232326] hover:text-white"
+              onClick={() => onChangeBpm((prev) => Math.max(40, prev - 1))}
+              className="flex h-11 w-9 items-center justify-center rounded-lg text-[#A1A1AA] hover:bg-[#232326] hover:text-white active:scale-95"
             >
               <Minus className="h-3.5 w-3.5" />
             </button>
-            <div className="flex min-w-[42px] flex-col items-center leading-none">
+            <div className="flex min-w-[46px] flex-col items-center leading-none">
               <span
                 className="font-lcd text-sm font-bold text-[#F8FAFC]"
                 data-testid="bpm-readout"
@@ -135,18 +145,35 @@ export function TransportBar({
                 {bpm}
               </span>
               <span className="text-[9px] font-medium tracking-wider text-[#A1A1AA]">
-                BPM
+                {halfTime ? `EFF ${effectiveBpm}` : 'BPM'}
               </span>
             </div>
             <button
               type="button"
+              data-testid="bpm-inc-btn"
               aria-label="Increase BPM"
-              onClick={() => onChangeBpm(Math.min(180, bpm + 1))}
-              className="flex h-9 w-8 items-center justify-center rounded-lg text-[#A1A1AA] hover:bg-[#232326] hover:text-white"
+              onClick={() => onChangeBpm((prev) => Math.min(200, prev + 1))}
+              className="flex h-11 w-9 items-center justify-center rounded-lg text-[#A1A1AA] hover:bg-[#232326] hover:text-white active:scale-95"
             >
               <Plus className="h-3.5 w-3.5" />
             </button>
           </div>
+
+          {/* Half-Time 0.5x Toggle */}
+          <button
+            type="button"
+            data-testid="half-time-toggle"
+            aria-pressed={halfTime}
+            aria-label="Toggle Half-Time 0.5x groove speed"
+            onClick={onToggleHalfTime}
+            className={`font-lcd inline-flex min-h-[44px] items-center justify-center rounded-xl border px-2.5 text-[11px] font-bold transition active:scale-95 ${
+              halfTime
+                ? 'border-[#14B8A6] bg-[#14B8A6]/20 text-[#2DD4BF]'
+                : 'border-white/[0.09] bg-[#1C1C1E] text-[#A1A1AA] hover:text-[#F8FAFC]'
+            }`}
+          >
+            0.5x
+          </button>
 
           <span className="h-6 w-px bg-white/[0.09]" aria-hidden="true" />
 
@@ -161,7 +188,7 @@ export function TransportBar({
               data-testid="sig-68"
               onClick={() => onChangeTimeSig('6/8')}
               aria-pressed={timeSig === '6/8'}
-              className={`font-lcd min-h-[34px] min-w-[44px] rounded-lg px-2 text-xs font-bold transition ${
+              className={`font-lcd min-h-[40px] min-w-[44px] rounded-lg px-2 text-xs font-bold transition ${
                 timeSig === '6/8'
                   ? 'bg-[#F59E0B] text-[#111214]'
                   : 'text-[#A1A1AA] hover:text-[#F8FAFC]'
@@ -174,7 +201,7 @@ export function TransportBar({
               data-testid="sig-44"
               onClick={() => onChangeTimeSig('4/4')}
               aria-pressed={timeSig === '4/4'}
-              className={`font-lcd min-h-[34px] min-w-[44px] rounded-lg px-2 text-xs font-bold transition ${
+              className={`font-lcd min-h-[40px] min-w-[44px] rounded-lg px-2 text-xs font-bold transition ${
                 timeSig === '4/4'
                   ? 'bg-[#F59E0B] text-[#111214]'
                   : 'text-[#A1A1AA] hover:text-[#F8FAFC]'

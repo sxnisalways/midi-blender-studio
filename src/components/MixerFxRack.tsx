@@ -1,8 +1,22 @@
 import { useRef } from 'react';
-import { HardDrive, Sliders, Sparkles, Trash2, Upload, Waves } from 'lucide-react';
+import {
+  AlertTriangle,
+  HardDrive,
+  Sliders,
+  Sparkles,
+  Trash2,
+  Upload,
+  Waves,
+} from 'lucide-react';
 import { GROOVE_FEEL_OPTIONS, GrooveFeelId } from '../audio/humanizer';
 import type { EngineMode } from '../audio/soundEngine';
-import { formatByteSize, Sf2Metadata } from '../storage/sf2Store';
+import {
+  formatByteSize,
+  getTotalSf2Bytes,
+  SF2_RAM_WARNING_BYTES,
+  Sf2Metadata,
+  Sf2Slot,
+} from '../storage/sf2Store';
 
 interface MixerFxRackProps {
   grooveFeel: GrooveFeelId;
@@ -18,12 +32,64 @@ interface MixerFxRackProps {
   tone: number;
   onChangeTone: (val: number) => void;
   engineMode: EngineMode;
-  sf2Meta: Sf2Metadata | null;
-  sf2Loading: boolean;
-  sf2Status: string | null;
-  onLoadSf2File: (file: File) => void;
-  onClearSf2: () => void;
+  sf2MetaBySlot: Record<Sf2Slot, Sf2Metadata | null>;
+  sf2LoadingSlot: Sf2Slot | null;
+  sf2StatusBySlot: Partial<Record<Sf2Slot, string>>;
+  onLoadSf2File: (file: File, slot: Sf2Slot) => void;
+  onClearSf2: (slot: Sf2Slot) => void;
 }
+
+const SF2_SLOT_DEFS: Array<{
+  slot: Sf2Slot;
+  label: string;
+  accentClass: string;
+  borderClass: string;
+  bgClass: string;
+  btnTestId: string;
+  clearTestId: string;
+  nameTestId: string;
+}> = [
+  {
+    slot: 'drums',
+    label: 'Drums .sf2',
+    accentClass: 'text-[#FBBF24]',
+    borderClass: 'border-[#F59E0B]/50',
+    bgClass: 'bg-[#F59E0B]/15 hover:bg-[#F59E0B]/25',
+    btnTestId: 'load-sf2-drums-btn',
+    clearTestId: 'clear-sf2-drums-btn',
+    nameTestId: 'sf2-name-drums',
+  },
+  {
+    slot: 'bass',
+    label: 'Bass .sf2',
+    accentClass: 'text-[#7DD3FC]',
+    borderClass: 'border-[#38BDF8]/50',
+    bgClass: 'bg-[#38BDF8]/15 hover:bg-[#38BDF8]/25',
+    btnTestId: 'load-sf2-bass-btn',
+    clearTestId: 'clear-sf2-bass-btn',
+    nameTestId: 'sf2-name-bass',
+  },
+  {
+    slot: 'keys',
+    label: 'Piano .sf2',
+    accentClass: 'text-[#D8B4FE]',
+    borderClass: 'border-[#A855F7]/50',
+    bgClass: 'bg-[#A855F7]/15 hover:bg-[#A855F7]/25',
+    btnTestId: 'load-sf2-keys-btn',
+    clearTestId: 'clear-sf2-keys-btn',
+    nameTestId: 'sf2-name-keys',
+  },
+  {
+    slot: 'master',
+    label: 'Master Fallback .sf2',
+    accentClass: 'text-[#22C55E]',
+    borderClass: 'border-[#22C55E]/40',
+    bgClass: 'bg-[#22C55E]/10 hover:bg-[#22C55E]/20',
+    btnTestId: 'load-sf2-btn',
+    clearTestId: 'clear-sf2-btn',
+    nameTestId: 'sf2-name',
+  },
+];
 
 export function MixerFxRack({
   grooveFeel,
@@ -39,13 +105,17 @@ export function MixerFxRack({
   tone,
   onChangeTone,
   engineMode,
-  sf2Meta,
-  sf2Loading,
-  sf2Status,
+  sf2MetaBySlot,
+  sf2LoadingSlot,
+  sf2StatusBySlot,
   onLoadSf2File,
   onClearSf2,
 }: MixerFxRackProps) {
-  const sf2InputRef = useRef<HTMLInputElement | null>(null);
+  const inputRefs = useRef<Partial<Record<Sf2Slot, HTMLInputElement | null>>>({});
+
+  const totalSf2Bytes = getTotalSf2Bytes(sf2MetaBySlot);
+  const totalSf2Mb = (totalSf2Bytes / (1024 * 1024)).toFixed(totalSf2Bytes > 0 ? 1 : 0);
+  const showRamWarning = totalSf2Bytes > SF2_RAM_WARNING_BYTES;
 
   const fxControls = [
     {
@@ -194,7 +264,7 @@ export function MixerFxRack({
         </div>
       </div>
 
-      {/* Master FX & SoundFont (.SF2) */}
+      {/* Master FX & Per-Track SoundFont (.SF2) Slots */}
       <div className="flex flex-col gap-3 lg:col-span-6">
         {/* Master FX */}
         <div className="rounded-xl border border-white/[0.09] bg-[#232326] p-3">
@@ -236,66 +306,118 @@ export function MixerFxRack({
           </div>
         </div>
 
-        {/* SoundFont (.SF2) Storage */}
+        {/* Per-Track SoundFont (.SF2) Slots + iPad Safari RAM Guard */}
         <div className="rounded-xl border border-white/[0.09] bg-[#232326] p-3">
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <HardDrive className="h-4 w-4 text-[#A855F7]" />
               <h2 className="text-xs font-semibold uppercase tracking-[0.14em] text-[#E4E4E7]">
-                SoundFont Engine ({engineMode})
+                SoundFont Slots ({engineMode})
               </h2>
             </div>
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              <input
-                ref={sf2InputRef}
-                type="file"
-                accept=".sf2,.sf3"
-                className="hidden"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) onLoadSf2File(file);
-                  e.target.value = '';
-                }}
-              />
-              <button
-                type="button"
-                data-testid="load-sf2-btn"
-                disabled={sf2Loading}
-                onClick={() => sf2InputRef.current?.click()}
-                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-[#A855F7]/60 bg-[#A855F7]/20 px-3 text-xs font-semibold text-[#F8FAFC] transition hover:bg-[#A855F7]/30 disabled:opacity-50"
-              >
-                <Upload className="h-3.5 w-3.5 text-[#D8B4FE]" />
-                <span>{sf2Loading ? 'Loading…' : 'Load .sf2 SoundFont'}</span>
-              </button>
-
-              {sf2Meta && (
-                <button
-                  type="button"
-                  data-testid="clear-sf2-btn"
-                  onClick={onClearSf2}
-                  aria-label="Clear loaded SoundFont"
-                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-white/[0.09] bg-[#111214] px-3 text-xs font-medium text-rose-300 transition hover:border-rose-500/50"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  <span>Clear</span>
-                </button>
-              )}
-            </div>
+            <span
+              data-testid="sf2-total-ram"
+              className={`font-lcd rounded border px-2 py-0.5 text-[10px] font-bold ${
+                showRamWarning
+                  ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
+                  : 'border-white/[0.09] bg-[#111214] text-[#A1A1AA]'
+              }`}
+            >
+              Total SF2: {totalSf2Mb} MB
+            </span>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.09] bg-[#111214] px-3 py-2">
-            <span
-              data-testid="sf2-name"
-              className="font-lcd truncate text-xs text-[#E4E4E7]"
+          {showRamWarning && (
+            <div
+              data-testid="sf2-ram-warning"
+              role="status"
+              className="mb-2.5 flex items-start gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200"
             >
-              {sf2Meta
-                ? `${sf2Meta.name} (${formatByteSize(sf2Meta.size)})`
-                : 'Built-in Multi-Sample Fallback (IndexedDB Ready)'}
-            </span>
-            {sf2Status && (
-              <span className="font-lcd text-[10px] text-[#22C55E]">{sf2Status}</span>
-            )}
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+              <span>
+                Loaded SoundFonts exceed 200 MB. On iPad Safari, heavy audio memory may
+                cause tabs to reload during long sessions.
+              </span>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {SF2_SLOT_DEFS.map((def) => {
+              const meta = sf2MetaBySlot[def.slot];
+              const isLoading = sf2LoadingSlot === def.slot;
+              const status = sf2StatusBySlot[def.slot];
+
+              return (
+                <div
+                  key={def.slot}
+                  className="flex flex-col gap-1.5 rounded-xl border border-white/[0.09] bg-[#111214] p-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={`text-[11px] font-bold ${def.accentClass}`}>
+                      {def.label}
+                    </span>
+                    {meta && (
+                      <span className="font-lcd rounded border border-white/[0.09] bg-[#1C1C1E] px-1.5 py-0.5 text-[10px] text-[#E4E4E7]">
+                        {formatByteSize(meta.size)}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      ref={(el) => {
+                        inputRefs.current[def.slot] = el;
+                      }}
+                      type="file"
+                      accept=".sf2,.sf3"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) onLoadSf2File(file, def.slot);
+                        e.target.value = '';
+                      }}
+                    />
+                    <button
+                      type="button"
+                      data-testid={def.btnTestId}
+                      disabled={isLoading}
+                      onClick={() => inputRefs.current[def.slot]?.click()}
+                      className={`inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold text-[#F8FAFC] transition disabled:opacity-50 ${def.borderClass} ${def.bgClass}`}
+                    >
+                      <Upload className={`h-3.5 w-3.5 shrink-0 ${def.accentClass}`} />
+                      <span>{isLoading ? 'Loading…' : 'Load'}</span>
+                    </button>
+                    {meta && (
+                      <button
+                        type="button"
+                        data-testid={def.clearTestId}
+                        onClick={() => onClearSf2(def.slot)}
+                        aria-label={`Clear ${def.label}`}
+                        className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-white/[0.09] bg-[#1C1C1E] px-2 text-rose-300 transition hover:border-rose-500/50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 text-[10px]">
+                    <span
+                      data-testid={def.nameTestId}
+                      className="font-lcd truncate text-[#A1A1AA]"
+                    >
+                      {meta
+                        ? meta.name
+                        : def.slot === 'master'
+                        ? 'Fallback if slot empty'
+                        : 'Built-in fallback'}
+                    </span>
+                    {status && (
+                      <span className="font-lcd shrink-0 text-[#22C55E]">{status}</span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
       </div>

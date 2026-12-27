@@ -232,4 +232,27 @@ describe('SMF Type 1 MIDI Exporter', () => {
     expect(parseTrackNoteOnChannels(drums75)).toEqual([9]);
     expect(Array.from(drums0)).not.toEqual(Array.from(drums75));
   });
+
+  it('writes exact 40 BPM tempo meta bytes (1,500,000 µs/quarter = 0x16E360)', () => {
+    const bytes = exportMidiBytes(makeConfig({ bpm: 40, halfTime: false }));
+    const idx = findByteSequence(bytes, [0xff, 0x51, 0x03, 0x16, 0xe3, 0x60]);
+    expect(idx).toBeGreaterThan(-1);
+  });
+
+  it('applies Half-Time (0.5x) to both Tempo Meta Event bytes and sequence duration', () => {
+    const normalCfg = makeConfig({ bpm: 80, halfTime: false });
+    const halfCfg = makeConfig({ bpm: 80, halfTime: true });
+
+    const normalSeq = buildPatternSequence(normalCfg);
+    const halfSeq = buildPatternSequence(halfCfg);
+    expect(halfSeq.totalMs).toBeCloseTo(normalSeq.totalMs * 2, 1);
+
+    // 80 BPM * 0.5 = 40 BPM -> 60_000_000 / 40 = 1_500_000 = 0x16E360
+    const halfBytes = exportMidiBytes(halfCfg);
+    expect(findByteSequence(halfBytes, [0xff, 0x51, 0x03, 0x16, 0xe3, 0x60])).toBeGreaterThan(-1);
+
+    // Single-track export also preserves Half-Time tempo meta parity
+    const halfDrumsBytes = exportSingleTrackMidiBytes(halfCfg, 'drums');
+    expect(findByteSequence(halfDrumsBytes, [0xff, 0x51, 0x03, 0x16, 0xe3, 0x60])).toBeGreaterThan(-1);
+  });
 });

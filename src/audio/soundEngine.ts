@@ -9,12 +9,14 @@ import {
 import {
   buildPatternSequence,
   GeneratedSequence,
+  getEffectiveBpm,
   isTrackAudible,
   ScheduledNoteEvent,
   SequenceConfig,
   TrackId,
   TrackMixerState,
 } from '../midi/patternEngine';
+import type { Sf2Slot } from '../storage/sf2Store';
 
 export type EngineMode = 'SF2' | 'SAMPLE' | 'SYNTH';
 
@@ -22,6 +24,39 @@ export interface EffectsState {
   reverb: number; // 0..100
   chorus: number; // 0..100
   tone: number; // 0..100
+}
+
+export interface AudioLoopMixerState {
+  volume: number; // 0..100
+  muted: boolean;
+  solo: boolean;
+  sourceBpm: number;
+  syncBpm: boolean;
+}
+
+export function computeWaveformPeaks(buffer: AudioBuffer, bars = 96): number[] {
+  const ch0 = buffer.getChannelData(0);
+  const ch1 = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : null;
+  const total = ch0.length;
+  if (total <= 0 || bars <= 0) return [];
+  const blockSize = Math.max(1, Math.floor(total / bars));
+  const peaks: number[] = [];
+  let maxPeak = 0.001;
+  for (let i = 0; i < bars; i++) {
+    const start = i * blockSize;
+    const end = i === bars - 1 ? total : Math.min(total, start + blockSize);
+    let peak = 0;
+    const stride = Math.max(1, Math.floor((end - start) / 128));
+    for (let j = start; j < end; j += stride) {
+      const s0 = Math.abs(ch0[j] ?? 0);
+      const s1 = ch1 ? Math.abs(ch1[j] ?? 0) : s0;
+      const val = Math.max(s0, s1);
+      if (val > peak) peak = val;
+    }
+    if (peak > maxPeak) maxPeak = peak;
+    peaks.push(peak);
+  }
+  return peaks.map((p) => Number((p / maxPeak).toFixed(3)));
 }
 
 type Sf2SynthLike = {
@@ -176,7 +211,12 @@ function buildDrumSamples(ctx: AudioContext): Record<DrumSampleKey, AudioBuffer>
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private mode: EngineMode = 'SAMPLE';
-  private sf2Synth: Sf2SynthLike | null = null;
+  private sf2Synths: Record<Sf2Slot, Sf2SynthLike | null> = {
+    master: null,
+    drums: null,
+    bass: null,
+    keys: null,
+  };
   private workletLoaded = false;
 
   private toneFilter: BiquadFilterNode | null = null;
@@ -187,6 +227,16 @@ export class SoundEngine {
     drums: null,
     bass: null,
     keys: null,
+  };
+  private audioLoopGain: GainNode | null = null;
+  private audioLoopBuffer: AudioBuffer | null = null;
+  private audioLoopSource: AudioBufferSourceNode | null = null;
+  private audioLoopMixer: AudioLoopMixerState = {
+    volume: 85,
+    muted: false,
+    solo: false,
+    sourceBpm: 120,
+    syncBpm: true,
   };
   private drumSamples: Record<DrumSampleKey, AudioBuffer> | null = null;
 
@@ -315,15 +365,58 @@ export class SoundEngine {
       this.trackGains[track] = g;
     });
 
+    const audioLoopGain = ctx.createGain();
+    audioLoopGain.gain.value = 0.85;
+    audioLoopGain.connect(masterGain);
+    this.audioLoopGain = audioLoopGain;
+
     try {
       this.drumSamples = buildDrumSamples(ctx);
-      if (!this.sf2Synth) this.setMode('SAMPLE');
+      if (!this.hasAnySf2()) this.setMode('SAMPLE');
     } catch {
-      if (!this.sf2Synth) this.setMode('SYNTH');
+      if (!this.hasAnySf2()) this.setMode('SYNTH');
     }
 
     this.applyEffects();
     this.applyMixer();
+  }
+
+  private hasAnySf2(): boolean {
+    return Boolean(
+      this.sf2Synths.master ||
+        this.sf2Synths.drums ||
+        this.sf2Synths.bass ||
+        this.sf2Synths.keys
+    );
+  }
+
+  private getSynthForTrack(track: TrackId): Sf2SynthLike | null {
+    return this.sf2Synths[track] ?? this.sf2Synths.master ?? null;
+  }
+
+  private stopAllSynths(): void {
+    (['master', 'drums', 'bass', 'keys'] as Sf2Slot[]).forEach((slot) => {
+      const synth = this.sf2Synths[slot];
+      if (!synth) return;
+      try {
+        synth.stopAll(true);
+      } catch {
+        // ignore
+      }
+    });
+  }
+
+  private disposeSynthSlot(slot: Sf2Slot): void {
+    const synth = this.sf2Synths[slot];
+    if (!synth) return;
+    try {
+      synth.stopAll(true);
+      synth.disconnect();
+      synth.destroy();
+    } catch {
+      // ignore cleanup errors
+    }
+    this.sf2Synths[slot] = null;
   }
 
   setEffects(fx: EffectsState): void {
@@ -357,36 +450,89 @@ export class SoundEngine {
     this.applyMixer();
   }
 
+  setAudioLoopMixer(state: AudioLoopMixerState): void {
+    this.audioLoopMixer = state;
+    this.applyMixer();
+    this.updateAudioLoopPlaybackRate();
+  }
+
+  private computeAudioLoopRate(): number {
+    if (!this.audioLoopMixer.syncBpm || !this.sequenceConfig) return 1;
+    const effBpm = getEffectiveBpm(this.sequenceConfig.bpm, this.sequenceConfig.halfTime);
+    const srcBpm = Math.max(40, Math.min(200, this.audioLoopMixer.sourceBpm || 120));
+    return clamp(effBpm / srcBpm, 0.25, 4);
+  }
+
+  private updateAudioLoopPlaybackRate(): void {
+    if (!this.audioLoopSource || !this.ctx) return;
+    try {
+      this.audioLoopSource.playbackRate.setTargetAtTime(
+        this.computeAudioLoopRate(),
+        this.ctx.currentTime,
+        0.02
+      );
+    } catch {
+      this.audioLoopSource.playbackRate.value = this.computeAudioLoopRate();
+    }
+  }
+
   private applyMixer(): void {
+    const anySolo =
+      Boolean(this.mixer.drums.solo) ||
+      Boolean(this.mixer.bass.solo) ||
+      Boolean(this.mixer.keys.solo) ||
+      Boolean(this.audioLoopMixer.solo);
+
     (['drums', 'bass', 'keys'] as TrackId[]).forEach((track) => {
-      const audible = isTrackAudible(track, this.mixer);
-      const gainVal = audible ? clamp(this.mixer[track].volume, 0, 100) / 100 : 0;
+      const state = this.mixer[track];
+      const audible = anySolo ? Boolean(state.solo) : isTrackAudible(track, this.mixer);
+      const gainVal = audible ? clamp(state.volume, 0, 100) / 100 : 0;
       const node = this.trackGains[track];
       if (node && this.ctx) {
         node.gain.setTargetAtTime(gainVal, this.ctx.currentTime, 0.015);
       }
-      if (this.sf2Synth) {
-        const ch = track === 'drums' ? 9 : track === 'bass' ? 0 : 1;
-        this.sf2Synth.controllerChange(ch, 7, Math.round(gainVal * 127));
+      const ch = track === 'drums' ? 9 : track === 'bass' ? 0 : 1;
+      const synth = this.getSynthForTrack(track);
+      if (synth) {
+        synth.controllerChange(ch, 7, Math.round(gainVal * 127));
       }
     });
+
+    if (this.audioLoopGain && this.ctx) {
+      const loopAudible = anySolo
+        ? Boolean(this.audioLoopMixer.solo)
+        : !this.audioLoopMixer.muted;
+      const loopGainVal = loopAudible
+        ? clamp(this.audioLoopMixer.volume, 0, 100) / 100
+        : 0;
+      this.audioLoopGain.gain.setTargetAtTime(loopGainVal, this.ctx.currentTime, 0.015);
+    }
   }
 
   setPatches(bassPatch: BassPatchId, keysPatch: KeysPatchId): void {
     this.bassPatch = bassPatch;
     this.keysPatch = keysPatch;
-    if (this.sf2Synth) {
-      this.sf2Synth.programChange(0, getBassPatchMeta(bassPatch).gmProgram);
-      this.sf2Synth.programChange(1, getKeysPatchMeta(keysPatch).gmProgram);
+    const bassSynth = this.getSynthForTrack('bass');
+    const keysSynth = this.getSynthForTrack('keys');
+    if (bassSynth) {
+      bassSynth.programChange(0, getBassPatchMeta(bassPatch).gmProgram);
+    }
+    if (keysSynth) {
+      keysSynth.programChange(1, getKeysPatchMeta(keysPatch).gmProgram);
     }
   }
 
   setSequenceConfig(config: SequenceConfig): void {
     this.sequenceConfig = config;
     this.sequence = buildPatternSequence(config);
+    this.updateAudioLoopPlaybackRate();
   }
 
-  async loadSoundFontBuffer(buffer: ArrayBuffer, _name: string): Promise<void> {
+  async loadSoundFontBuffer(
+    buffer: ArrayBuffer,
+    _name: string,
+    slot: Sf2Slot = 'master'
+  ): Promise<void> {
     await this.ensureAudioReady();
     if (!this.ctx || !this.fxInput) {
       throw new Error('AudioContext is not available for SF2 loading.');
@@ -403,53 +549,97 @@ export class SoundEngine {
 
     const { WorkletSynthesizer } = await import('spessasynth_lib');
 
-    if (this.sf2Synth) {
-      try {
-        this.sf2Synth.stopAll(true);
-        this.sf2Synth.disconnect();
-        this.sf2Synth.destroy();
-      } catch {
-        // ignore cleanup errors
-      }
-      this.sf2Synth = null;
-    }
+    this.disposeSynthSlot(slot);
 
     const synth = new WorkletSynthesizer(this.ctx) as unknown as Sf2SynthLike;
-    await synth.soundBankManager.addSoundBank(buffer.slice(0), 'main');
+    await synth.soundBankManager.addSoundBank(buffer.slice(0), `slot-${slot}`);
     await synth.isReady;
-    synth.connect(this.fxInput);
 
-    synth.programChange(0, getBassPatchMeta(this.bassPatch).gmProgram);
-    synth.programChange(1, getKeysPatchMeta(this.keysPatch).gmProgram);
+    const target = slot === 'master' ? this.fxInput : this.trackGains[slot] ?? this.fxInput;
+    synth.connect(target);
 
-    this.sf2Synth = synth;
+    if (slot === 'master' || slot === 'bass') {
+      synth.programChange(0, getBassPatchMeta(this.bassPatch).gmProgram);
+    }
+    if (slot === 'master' || slot === 'keys') {
+      synth.programChange(1, getKeysPatchMeta(this.keysPatch).gmProgram);
+    }
+
+    this.sf2Synths[slot] = synth;
     this.setMode('SF2');
     this.applyMixer();
   }
 
-  async unloadSoundFont(): Promise<void> {
-    if (this.sf2Synth) {
-      try {
-        this.sf2Synth.stopAll(true);
-        this.sf2Synth.disconnect();
-        this.sf2Synth.destroy();
-      } catch {
-        // ignore cleanup errors
-      }
-      this.sf2Synth = null;
+  async unloadSoundFont(slot?: Sf2Slot): Promise<void> {
+    if (slot) {
+      this.disposeSynthSlot(slot);
+    } else {
+      (['master', 'drums', 'bass', 'keys'] as Sf2Slot[]).forEach((s) =>
+        this.disposeSynthSlot(s)
+      );
     }
-    this.setMode(this.drumSamples ? 'SAMPLE' : 'SYNTH');
+    this.setMode(this.hasAnySf2() ? 'SF2' : this.drumSamples ? 'SAMPLE' : 'SYNTH');
+  }
+
+  async loadAudioLoopBuffer(
+    data: ArrayBuffer
+  ): Promise<{ durationSec: number; waveformPeaks: number[] }> {
+    await this.ensureAudioReady();
+    if (!this.ctx) {
+      throw new Error('AudioContext is not available for audio loop decoding.');
+    }
+    this.stopAudioLoop();
+    const decoded = await this.ctx.decodeAudioData(data.slice(0));
+    this.audioLoopBuffer = decoded;
+    const waveformPeaks = computeWaveformPeaks(decoded, 96);
+    if (this.playing) {
+      this.startAudioLoopAt(this.ctx.currentTime + 0.02);
+    }
+    return {
+      durationSec: decoded.duration,
+      waveformPeaks,
+    };
+  }
+
+  clearAudioLoop(): void {
+    this.stopAudioLoop();
+    this.audioLoopBuffer = null;
+  }
+
+  private stopAudioLoop(): void {
+    if (this.audioLoopSource) {
+      try {
+        this.audioLoopSource.stop();
+        this.audioLoopSource.disconnect();
+      } catch {
+        // ignore if already stopped
+      }
+      this.audioLoopSource = null;
+    }
+  }
+
+  private startAudioLoopAt(whenSec: number): void {
+    this.stopAudioLoop();
+    if (!this.ctx || !this.audioLoopBuffer || !this.audioLoopGain) return;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.audioLoopBuffer;
+    src.loop = true;
+    src.playbackRate.value = this.computeAudioLoopRate();
+    src.connect(this.audioLoopGain);
+    src.start(whenSec, 0);
+    this.audioLoopSource = src;
   }
 
   async previewDrumHit(lane: DrumLane, velocity = 96): Promise<void> {
     await this.ensureAudioReady();
     if (!this.ctx) return;
     const velNorm = clamp(velocity, 1, 127) / 127;
-    if (this.sf2Synth) {
+    const synth = this.getSynthForTrack('drums');
+    if (synth) {
       const note = DRUM_NOTE_MAP[lane];
-      this.sf2Synth.noteOn(9, note, Math.round(velocity));
+      synth.noteOn(9, note, Math.round(velocity));
       const t = setTimeout(() => {
-        this.sf2Synth?.noteOff(9, note);
+        synth.noteOff(9, note);
         this.activeTimeouts.delete(t);
       }, 140);
       this.activeTimeouts.add(t);
@@ -476,6 +666,7 @@ export class SoundEngine {
     }
 
     this.loopStartTime = this.ctx.currentTime + 0.04;
+    this.startAudioLoopAt(this.loopStartTime);
     this.schedulerTimer = setInterval(() => this.schedulerTick(), 25);
   }
 
@@ -487,13 +678,8 @@ export class SoundEngine {
     }
     for (const t of this.activeTimeouts) clearTimeout(t);
     this.activeTimeouts.clear();
-    if (this.sf2Synth) {
-      try {
-        this.sf2Synth.stopAll(true);
-      } catch {
-        // ignore
-      }
-    }
+    this.stopAllSynths();
+    this.stopAudioLoop();
     this.lastScheduledMs = -1;
     this.lastUiStepKey = '';
   }
@@ -503,13 +689,10 @@ export class SoundEngine {
     this.lastUiStepKey = '';
     if (this.ctx && this.playing) {
       this.loopStartTime = this.ctx.currentTime + 0.02;
+      this.startAudioLoopAt(this.loopStartTime);
     }
-    if (this.sf2Synth && this.playing) {
-      try {
-        this.sf2Synth.stopAll(true);
-      } catch {
-        // ignore
-      }
+    if (this.playing) {
+      this.stopAllSynths();
     }
     for (const cb of this.stepListeners) cb(0, 0);
   }
@@ -560,15 +743,16 @@ export class SoundEngine {
   private triggerEvent(ev: ScheduledNoteEvent, whenSec: number): void {
     if (!this.ctx) return;
 
-    if (this.sf2Synth) {
+    const synth = this.getSynthForTrack(ev.track);
+    if (synth) {
       const delayMs = Math.max(0, (whenSec - this.ctx.currentTime) * 1000);
       const durMs = Math.max(40, ev.durationMs);
       const onTimer = setTimeout(() => {
-        this.sf2Synth?.noteOn(ev.channel, ev.midiNote, ev.velocity);
+        synth.noteOn(ev.channel, ev.midiNote, ev.velocity);
         this.activeTimeouts.delete(onTimer);
       }, delayMs);
       const offTimer = setTimeout(() => {
-        this.sf2Synth?.noteOff(ev.channel, ev.midiNote);
+        synth.noteOff(ev.channel, ev.midiNote);
         this.activeTimeouts.delete(offTimer);
       }, delayMs + durMs);
       this.activeTimeouts.add(onTimer);

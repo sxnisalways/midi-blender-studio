@@ -1,10 +1,15 @@
-import type { CSSProperties } from 'react';
+import { useRef, type CSSProperties } from 'react';
 import {
+  AudioLines,
   AudioWaveform,
   BookmarkPlus,
   Download,
   Drum,
-  Guitar,
+  Minus,
+  Piano,
+  Plus,
+  Trash2,
+  Upload,
 } from 'lucide-react';
 import {
   BASS_PATCHES,
@@ -19,7 +24,8 @@ import type {
   TrackId,
   TrackMixerState,
 } from '../midi/patternEngine';
-import type { EngineMode } from '../audio/soundEngine';
+import type { AudioLoopMixerState, EngineMode } from '../audio/soundEngine';
+import type { AudioLoopMetadata } from '../storage/audioLoopStore';
 
 interface TrackTimelineProps {
   timeSig: TimeSignature;
@@ -36,12 +42,18 @@ interface TrackTimelineProps {
   autoFill: boolean;
   humanize: number;
   engineMode: EngineMode;
+  audioLoopMeta: AudioLoopMetadata | null;
+  audioLoopMixer: AudioLoopMixerState;
+  audioLoopLoading: boolean;
   onSelectTrack: (track: TrackId) => void;
   onChangeTrackMixer: (track: TrackId, patch: Partial<TrackMixerState>) => void;
   onChangeBassPatch: (patch: BassPatchId) => void;
   onChangeKeysPatch: (patch: KeysPatchId) => void;
   onSaveStem: (track: TrackId) => void;
   onExportTrackMidi: (track: TrackId) => void;
+  onLoadAudioLoopFile: (file: File) => void;
+  onClearAudioLoop: () => void;
+  onChangeAudioLoopMixer: (patch: Partial<AudioLoopMixerState>) => void;
 }
 
 interface TrackVisualMeta {
@@ -81,14 +93,14 @@ const TRACK_META: TrackVisualMeta[] = [
   },
   {
     id: 'keys',
-    name: 'Keys / Guitar',
+    name: 'Piano / Keys',
     channel: 'CH 02',
     accent: '#A855F7',
     regionBg: 'rgba(168, 85, 247, 0.16)',
     regionBorder: 'rgba(168, 85, 247, 0.38)',
     regionActiveBorder: 'rgba(168, 85, 247, 0.9)',
     badgeClass: 'bg-[#A855F7]/15 text-[#D8B4FE] border-[#A855F7]/40',
-    icon: Guitar,
+    icon: Piano,
   },
 ];
 
@@ -194,6 +206,43 @@ function RegionMiniPreview({
   );
 }
 
+function AudioWaveformPreview({
+  peaks,
+  accent,
+}: {
+  peaks: number[];
+  accent: string;
+}) {
+  const safePeaks = peaks.length > 0 ? peaks : [];
+  const count = safePeaks.length || 1;
+  const barW = 100 / count;
+  return (
+    <svg
+      viewBox="0 0 100 100"
+      preserveAspectRatio="none"
+      className="h-full w-full"
+      aria-hidden="true"
+    >
+      <line x1="0" y1="50" x2="100" y2="50" stroke="rgba(20,184,166,0.28)" strokeWidth="0.6" />
+      {safePeaks.map((p, idx) => {
+        const amp = Math.max(4, Math.min(44, p * 44));
+        return (
+          <rect
+            key={idx}
+            x={idx * barW + barW * 0.14}
+            y={50 - amp}
+            width={Math.max(0.45, barW * 0.72)}
+            height={amp * 2}
+            rx={0.5}
+            fill={accent}
+            opacity={0.45 + p * 0.5}
+          />
+        );
+      })}
+    </svg>
+  );
+}
+
 export function TrackTimeline({
   timeSig,
   bars,
@@ -209,13 +258,20 @@ export function TrackTimeline({
   autoFill,
   humanize,
   engineMode,
+  audioLoopMeta,
+  audioLoopMixer,
+  audioLoopLoading,
   onSelectTrack,
   onChangeTrackMixer,
   onChangeBassPatch,
   onChangeKeysPatch,
   onSaveStem,
   onExportTrackMidi,
+  onLoadAudioLoopFile,
+  onClearAudioLoop,
+  onChangeAudioLoopMixer,
 }: TrackTimelineProps) {
+  const audioInputRef = useRef<HTMLInputElement | null>(null);
   const stepsPerBar = sequence.stepsPerBar;
   const totalSteps = bars * stepsPerBar;
   const playheadPct =
@@ -240,8 +296,8 @@ export function TrackTimeline({
 
   return (
     <section
-      aria-label="3-track MIDI timeline"
-      className="overflow-hidden rounded-2xl border border-white/[0.09] bg-[#1C1C1E]"
+      aria-label="4-track MIDI and audio timeline"
+      className="relative z-10 overflow-hidden rounded-2xl border border-white/[0.09] bg-[#1C1C1E]"
     >
       <div className="flex w-full min-w-0">
         {/* Sticky Left Track Headers */}
@@ -407,6 +463,160 @@ export function TrackTimeline({
               </div>
             );
           })}
+
+          {/* 4th Track Header: Live Audio Loop (.WAV / .MP3 / .M4A) */}
+          <div
+            data-testid="track-row-audio"
+            style={{
+              borderLeftWidth: 3,
+              borderLeftColor: audioLoopMeta ? '#14B8A6' : 'transparent',
+            }}
+            className="flex min-h-[128px] flex-col justify-between gap-1 border-t border-white/[0.09] bg-[#232326] px-2.5 py-2"
+          >
+            {/* Identity + AUDIO badge */}
+            <div className="flex items-center justify-between gap-1.5">
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#14B8A6]/20 text-[#2DD4BF]">
+                  <AudioLines className="h-4 w-4" />
+                </span>
+                <div className="min-w-0 leading-tight">
+                  <div className="truncate text-xs font-bold text-[#F8FAFC]">
+                    Audio Loop
+                  </div>
+                  <span className="font-lcd inline-block rounded border border-[#14B8A6]/40 bg-[#14B8A6]/15 px-1 py-0 text-[9px] font-semibold text-[#2DD4BF]">
+                    AUDIO
+                  </span>
+                </div>
+              </div>
+
+              {/* Match BPM toggle */}
+              <button
+                type="button"
+                data-testid="audio-sync-toggle"
+                aria-pressed={audioLoopMixer.syncBpm}
+                onClick={() =>
+                  onChangeAudioLoopMixer({ syncBpm: !audioLoopMixer.syncBpm })
+                }
+                className={`font-lcd shrink-0 rounded-lg border px-1.5 py-1 text-[10px] font-semibold transition ${
+                  audioLoopMixer.syncBpm
+                    ? 'border-[#14B8A6]/60 bg-[#14B8A6]/15 text-[#2DD4BF]'
+                    : 'border-white/[0.09] bg-[#111214] text-[#A1A1AA]'
+                }`}
+              >
+                {audioLoopMixer.syncBpm ? 'Sync' : 'Orig'}
+              </button>
+            </div>
+
+            {/* Controls: M, S, Load .wav, Clear */}
+            <div className="flex items-center gap-1">
+              <input
+                ref={audioInputRef}
+                type="file"
+                accept=".wav,.mp3,.m4a,audio/*"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) onLoadAudioLoopFile(file);
+                  e.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                aria-label="Mute Audio Loop"
+                aria-pressed={audioLoopMixer.muted}
+                onClick={() => onChangeAudioLoopMixer({ muted: !audioLoopMixer.muted })}
+                className={`font-lcd flex min-h-[44px] w-[44px] shrink-0 items-center justify-center rounded-lg border text-xs font-bold transition ${
+                  audioLoopMixer.muted
+                    ? 'border-rose-500/70 bg-rose-500/20 text-rose-300'
+                    : 'border-white/[0.09] bg-[#111214] text-[#A1A1AA] hover:text-white'
+                }`}
+              >
+                M
+              </button>
+              <button
+                type="button"
+                aria-label="Solo Audio Loop"
+                aria-pressed={audioLoopMixer.solo}
+                onClick={() => onChangeAudioLoopMixer({ solo: !audioLoopMixer.solo })}
+                className={`font-lcd flex min-h-[44px] w-[44px] shrink-0 items-center justify-center rounded-lg border text-xs font-bold transition ${
+                  audioLoopMixer.solo
+                    ? 'border-[#22C55E]/70 bg-[#22C55E]/20 text-[#22C55E]'
+                    : 'border-white/[0.09] bg-[#111214] text-[#A1A1AA] hover:text-white'
+                }`}
+              >
+                S
+              </button>
+              <button
+                type="button"
+                data-testid="load-audio-loop-btn"
+                disabled={audioLoopLoading}
+                onClick={() => audioInputRef.current?.click()}
+                className="flex min-h-[44px] flex-1 items-center justify-center gap-1 rounded-lg border border-[#14B8A6]/60 bg-[#14B8A6]/15 px-1.5 text-[11px] font-semibold text-[#2DD4BF] transition hover:bg-[#14B8A6]/25 active:scale-95 disabled:opacity-50"
+              >
+                <Upload className="h-3.5 w-3.5 shrink-0" />
+                <span>{audioLoopLoading ? 'Load…' : 'Load .wav'}</span>
+              </button>
+              {audioLoopMeta && (
+                <button
+                  type="button"
+                  data-testid="clear-audio-loop-btn"
+                  aria-label="Clear audio loop"
+                  onClick={onClearAudioLoop}
+                  className="flex min-h-[44px] w-[40px] shrink-0 items-center justify-center rounded-lg border border-white/[0.09] bg-[#111214] text-rose-300 transition hover:border-rose-500/50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+
+            {/* Volume + Source BPM stepper */}
+            <div className="flex items-center gap-2 px-0.5">
+              <input
+                type="range"
+                aria-label="Audio Loop volume"
+                min={0}
+                max={100}
+                value={audioLoopMixer.volume}
+                onChange={(e) =>
+                  onChangeAudioLoopMixer({ volume: Number(e.target.value) })
+                }
+                className="track-vol-slider flex-1"
+                style={{ '--slider-accent': '#14B8A6' } as CSSProperties}
+              />
+              <div className="inline-flex shrink-0 items-center rounded-md border border-white/[0.09] bg-[#111214]">
+                <button
+                  type="button"
+                  aria-label="Decrease loop source BPM"
+                  onClick={() =>
+                    onChangeAudioLoopMixer({
+                      sourceBpm: Math.max(40, audioLoopMixer.sourceBpm - 1),
+                    })
+                  }
+                  className="flex h-6 w-5 items-center justify-center text-[#A1A1AA] hover:text-white"
+                >
+                  <Minus className="h-2.5 w-2.5" />
+                </button>
+                <span
+                  data-testid="audio-source-bpm"
+                  className="font-lcd min-w-[26px] text-center text-[10px] font-bold text-[#2DD4BF]"
+                >
+                  {audioLoopMixer.sourceBpm}
+                </span>
+                <button
+                  type="button"
+                  aria-label="Increase loop source BPM"
+                  onClick={() =>
+                    onChangeAudioLoopMixer({
+                      sourceBpm: Math.min(200, audioLoopMixer.sourceBpm + 1),
+                    })
+                  }
+                  className="flex h-6 w-5 items-center justify-center text-[#A1A1AA] hover:text-white"
+                >
+                  <Plus className="h-2.5 w-2.5" />
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
 
         {/* Scrollable Right Bar Region Lanes */}
@@ -513,6 +723,53 @@ export function TrackTimeline({
                 </div>
               );
             })}
+
+            {/* 4th Track Lane: Live Audio Loop Waveform / Drop Prompt */}
+            <div className="min-h-[128px] border-t border-white/[0.09] p-1.5">
+              {audioLoopMeta ? (
+                <div
+                  data-testid="audio-loop-region"
+                  className={`relative flex h-full min-h-[114px] flex-col overflow-hidden rounded-xl border border-[#14B8A6]/45 bg-[#14B8A6]/12 transition ${
+                    audioLoopMixer.muted ? 'opacity-45' : 'opacity-100'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 bg-[#14B8A6]/20 px-2.5 py-1">
+                    <span
+                      data-testid="audio-loop-name"
+                      className="font-lcd truncate text-[10px] font-bold text-[#2DD4BF]"
+                    >
+                      {audioLoopMeta.name}
+                    </span>
+                    <span className="font-lcd shrink-0 text-[10px] text-[#99F6E4]">
+                      {audioLoopMeta.durationSec
+                        ? `${audioLoopMeta.durationSec.toFixed(1)}s · `
+                        : ''}
+                      {audioLoopMixer.sourceBpm} BPM
+                      {audioLoopMixer.syncBpm ? ' (SYNC)' : ''}
+                    </span>
+                  </div>
+                  <div className="min-h-0 flex-1 px-2 py-1">
+                    <AudioWaveformPreview
+                      peaks={audioLoopMeta.waveformPeaks ?? []}
+                      accent="#14B8A6"
+                    />
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => audioInputRef.current?.click()}
+                  className="flex h-full min-h-[114px] w-full flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-[#14B8A6]/40 bg-[#14B8A6]/[0.04] px-3 text-center transition hover:border-[#14B8A6]/70 hover:bg-[#14B8A6]/[0.08]"
+                >
+                  <span className="text-xs font-semibold text-[#2DD4BF]">
+                    Load .wav acoustic drum loop
+                  </span>
+                  <span className="font-lcd text-[10px] text-[#A1A1AA]">
+                    Supports .wav / .mp3 / .m4a · Saved in IndexedDB · Excluded from .MID
+                  </span>
+                </button>
+              )}
+            </div>
 
             {/* Live Vertical Playhead */}
             <div

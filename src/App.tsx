@@ -24,13 +24,24 @@ import {
   TrackId,
   TrackMixerState,
 } from './midi/patternEngine';
-import { EngineMode, SoundEngine } from './audio/soundEngine';
+import { AudioLoopMixerState, EngineMode, SoundEngine } from './audio/soundEngine';
 import {
   clearSf2,
+  getAllSf2Metadata,
   loadSf2,
   saveSf2,
+  SF2_SLOTS,
   Sf2Metadata,
+  Sf2Slot,
 } from './storage/sf2Store';
+import {
+  AudioLoopMetadata,
+  clearAudioLoop,
+  getAudioLoopMetadata,
+  loadAudioLoop,
+  saveAudioLoop,
+  updateAudioLoopSourceBpm,
+} from './storage/audioLoopStore';
 import {
   deleteStem,
   listStems,
@@ -59,6 +70,7 @@ export function App() {
 
   const [timeSig, setTimeSig] = useState<TimeSignature>(DEFAULT_PRESET.defaultSig);
   const [bpm, setBpm] = useState<number>(DEFAULT_PRESET.bpm);
+  const [halfTime, setHalfTime] = useState<boolean>(false);
   const [musicalKey, setMusicalKey] = useState<MusicalKey>(DEFAULT_PRESET.key);
   const [bars, setBars] = useState<4 | 8 | 16>(4);
   const [swing, setSwing] = useState<number>(DEFAULT_PRESET.swing);
@@ -110,10 +122,25 @@ export function App() {
   const [currentStep, setCurrentStep] = useState<number>(0);
   const [engineMode, setEngineMode] = useState<EngineMode>('SAMPLE');
 
-  // SF2 persistence & Stem Library state
-  const [sf2Meta, setSf2Meta] = useState<Sf2Metadata | null>(null);
-  const [sf2Loading, setSf2Loading] = useState<boolean>(false);
-  const [sf2Status, setSf2Status] = useState<string | null>(null);
+  // Per-track SF2 persistence & Audio Loop state
+  const [sf2MetaBySlot, setSf2MetaBySlot] = useState<Record<Sf2Slot, Sf2Metadata | null>>({
+    master: null,
+    drums: null,
+    bass: null,
+    keys: null,
+  });
+  const [sf2LoadingSlot, setSf2LoadingSlot] = useState<Sf2Slot | null>(null);
+  const [sf2StatusBySlot, setSf2StatusBySlot] = useState<Partial<Record<Sf2Slot, string>>>({});
+  const [audioLoopMeta, setAudioLoopMeta] = useState<AudioLoopMetadata | null>(null);
+  const [audioLoopLoading, setAudioLoopLoading] = useState<boolean>(false);
+  const [audioLoopMixer, setAudioLoopMixer] = useState<AudioLoopMixerState>({
+    volume: 85,
+    muted: false,
+    solo: false,
+    sourceBpm: DEFAULT_PRESET.bpm,
+    syncBpm: true,
+  });
+  const audioLoopHydratedRef = useRef<boolean>(false);
   const [stems, setStems] = useState<StemRecord[]>([]);
   const [stemStatus, setStemStatus] = useState<string | null>(null);
   const [dnaStatus, setDnaStatus] = useState<{
@@ -180,6 +207,7 @@ export function App() {
     () => ({
       timeSig,
       bpm,
+      halfTime,
       key: musicalKey,
       bars,
       swing,
@@ -201,6 +229,7 @@ export function App() {
     [
       timeSig,
       bpm,
+      halfTime,
       musicalKey,
       bars,
       swing,
@@ -225,7 +254,7 @@ export function App() {
     [sequenceConfig]
   );
 
-  // Initialize SoundEngine & hydrate persisted SF2 + Stems from IndexedDB
+  // Initialize SoundEngine & hydrate persisted SF2 slots, Audio Loop, and Stems from IndexedDB
   useEffect(() => {
     const engine = new SoundEngine();
     engineRef.current = engine;
@@ -238,19 +267,28 @@ export function App() {
     });
 
     let cancelled = false;
-    loadSf2()
-      .then((record) => {
-        if (!cancelled && record) {
-          setSf2Meta({
-            name: record.name,
-            size: record.size,
-            updatedAt: record.updatedAt,
-          });
-          setSf2Status('Saved in IndexedDB');
+    getAllSf2Metadata()
+      .then((allMeta) => {
+        if (cancelled) return;
+        setSf2MetaBySlot(allMeta);
+        const statuses: Partial<Record<Sf2Slot, string>> = {};
+        for (const slot of SF2_SLOTS) {
+          if (allMeta[slot]) statuses[slot] = 'Saved';
         }
+        setSf2StatusBySlot(statuses);
       })
       .catch(() => {
         // Ignore storage errors in restricted environments
+      });
+
+    getAudioLoopMetadata()
+      .then((meta) => {
+        if (cancelled || !meta) return;
+        setAudioLoopMeta(meta);
+        setAudioLoopMixer((prev) => ({ ...prev, sourceBpm: meta.sourceBpm }));
+      })
+      .catch(() => {
+        // Ignore storage errors
       });
 
     listStems()
@@ -284,6 +322,10 @@ export function App() {
   }, [mixer]);
 
   useEffect(() => {
+    engineRef.current?.setAudioLoopMixer(audioLoopMixer);
+  }, [audioLoopMixer]);
+
+  useEffect(() => {
     engineRef.current?.setPatches(bassPatch, keysPatch);
   }, [bassPatch, keysPatch]);
 
@@ -299,18 +341,42 @@ export function App() {
     }
     try {
       await engine.ensureAudioReady();
-      // Auto-hydrate persisted SF2 on first user gesture when AudioContext unlocks
-      if (sf2Meta && engine.getMode() !== 'SF2') {
-        const record = await loadSf2();
+      // Auto-hydrate persisted SF2 slots on first user gesture when AudioContext unlocks
+      if (engine.getMode() !== 'SF2') {
+        for (const slot of SF2_SLOTS) {
+          if (!sf2MetaBySlot[slot]) continue;
+          const record = await loadSf2(slot);
+          if (record) {
+            setSf2LoadingSlot(slot);
+            try {
+              await engine.loadSoundFontBuffer(record.data, record.name, slot);
+              setSf2StatusBySlot((prev) => ({ ...prev, [slot]: 'Active' }));
+            } catch {
+              setSf2StatusBySlot((prev) => ({ ...prev, [slot]: 'Fallback' }));
+            } finally {
+              setSf2LoadingSlot(null);
+            }
+          }
+        }
+      }
+      // Auto-hydrate persisted audio loop on first play gesture
+      if (audioLoopMeta && !audioLoopHydratedRef.current) {
+        const record = await loadAudioLoop();
         if (record) {
-          setSf2Loading(true);
           try {
-            await engine.loadSoundFontBuffer(record.data, record.name);
-            setSf2Status('SF2 Active');
+            const decoded = await engine.loadAudioLoopBuffer(record.data);
+            audioLoopHydratedRef.current = true;
+            setAudioLoopMeta((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    durationSec: decoded.durationSec,
+                    waveformPeaks: decoded.waveformPeaks,
+                  }
+                : prev
+            );
           } catch {
-            setSf2Status('Fallback Active');
-          } finally {
-            setSf2Loading(false);
+            // Keep UI metadata intact if decode fails in headless browser
           }
         }
       }
@@ -320,7 +386,7 @@ export function App() {
     } catch {
       setIsPlaying(false);
     }
-  }, [isPlaying, sequenceConfig, sf2Meta]);
+  }, [isPlaying, sequenceConfig, sf2MetaBySlot, audioLoopMeta]);
 
   const handleRewind = useCallback(() => {
     engineRef.current?.rewind();
@@ -561,36 +627,98 @@ export function App() {
     [flashStemStatus]
   );
 
-  const handleLoadSf2File = useCallback(async (file: File) => {
-    setSf2Loading(true);
-    setSf2Status('Loading…');
+  const handleLoadSf2File = useCallback(async (file: File, slot: Sf2Slot) => {
+    setSf2LoadingSlot(slot);
+    setSf2StatusBySlot((prev) => ({ ...prev, [slot]: 'Loading…' }));
     try {
       const buffer = await file.arrayBuffer();
-      const meta = await saveSf2(file.name, buffer);
-      setSf2Meta(meta);
+      const meta = await saveSf2(file.name, buffer, slot);
+      setSf2MetaBySlot((prev) => ({ ...prev, [slot]: meta }));
       if (engineRef.current) {
         await engineRef.current.ensureAudioReady();
-        await engineRef.current.loadSoundFontBuffer(buffer, file.name);
+        await engineRef.current.loadSoundFontBuffer(buffer, file.name, slot);
       }
-      setSf2Status('SF2 Active');
+      setSf2StatusBySlot((prev) => ({ ...prev, [slot]: 'Active' }));
     } catch {
-      setSf2Status('Saved · Fallback');
+      setSf2StatusBySlot((prev) => ({ ...prev, [slot]: 'Saved' }));
     } finally {
-      setSf2Loading(false);
+      setSf2LoadingSlot(null);
     }
   }, []);
 
-  const handleClearSf2 = useCallback(async () => {
-    setSf2Loading(true);
+  const handleClearSf2 = useCallback(async (slot: Sf2Slot) => {
+    setSf2LoadingSlot(slot);
     try {
-      await clearSf2();
-      await engineRef.current?.unloadSoundFont();
-      setSf2Meta(null);
-      setSf2Status('Cleared');
+      await clearSf2(slot);
+      await engineRef.current?.unloadSoundFont(slot);
+      setSf2MetaBySlot((prev) => ({ ...prev, [slot]: null }));
+      setSf2StatusBySlot((prev) => ({ ...prev, [slot]: undefined }));
     } finally {
-      setSf2Loading(false);
+      setSf2LoadingSlot(null);
     }
   }, []);
+
+  const handleLoadAudioLoopFile = useCallback(
+    async (file: File) => {
+      setAudioLoopLoading(true);
+      try {
+        const buffer = await file.arrayBuffer();
+        let durationSec: number | undefined;
+        let waveformPeaks: number[] | undefined;
+        if (engineRef.current) {
+          try {
+            const decoded = await engineRef.current.loadAudioLoopBuffer(buffer);
+            durationSec = decoded.durationSec;
+            waveformPeaks = decoded.waveformPeaks;
+            audioLoopHydratedRef.current = true;
+          } catch {
+            audioLoopHydratedRef.current = false;
+          }
+        }
+        const meta = await saveAudioLoop({
+          name: file.name,
+          data: buffer,
+          mimeType: file.type || 'audio/wav',
+          sourceBpm: audioLoopMixer.sourceBpm || bpm,
+          durationSec,
+          waveformPeaks,
+        });
+        setAudioLoopMeta(meta);
+        flashStemStatus(`Loaded "${file.name}"`);
+      } catch {
+        flashStemStatus('Failed to load audio loop');
+      } finally {
+        setAudioLoopLoading(false);
+      }
+    },
+    [audioLoopMixer.sourceBpm, bpm, flashStemStatus]
+  );
+
+  const handleClearAudioLoop = useCallback(async () => {
+    setAudioLoopLoading(true);
+    try {
+      await clearAudioLoop();
+      engineRef.current?.clearAudioLoop();
+      audioLoopHydratedRef.current = false;
+      setAudioLoopMeta(null);
+      flashStemStatus('Cleared audio loop');
+    } finally {
+      setAudioLoopLoading(false);
+    }
+  }, [flashStemStatus]);
+
+  const handleChangeAudioLoopMixer = useCallback(
+    (patch: Partial<AudioLoopMixerState>) => {
+      setAudioLoopMixer((prev) => {
+        const next = { ...prev, ...patch };
+        if (patch.sourceBpm !== undefined && audioLoopMeta) {
+          updateAudioLoopSourceBpm(next.sourceBpm).catch(() => {});
+        }
+        return next;
+      });
+    },
+    [audioLoopMeta]
+  );
 
   const handleExportMidi = useCallback(() => {
     downloadMidiFile(sequenceConfig);
@@ -706,6 +834,8 @@ export function App() {
         onChangeTimeSig={handleChangeTimeSig}
         bpm={bpm}
         onChangeBpm={setBpm}
+        halfTime={halfTime}
+        onToggleHalfTime={() => setHalfTime((prev) => !prev)}
         musicalKey={musicalKey}
         onChangeKey={setMusicalKey}
         bars={bars}
@@ -734,12 +864,18 @@ export function App() {
           autoFill={autoFill}
           humanize={humanize}
           engineMode={engineMode}
+          audioLoopMeta={audioLoopMeta}
+          audioLoopMixer={audioLoopMixer}
+          audioLoopLoading={audioLoopLoading}
           onSelectTrack={handleSelectTrack}
           onChangeTrackMixer={handleChangeTrackMixer}
           onChangeBassPatch={setBassPatch}
           onChangeKeysPatch={setKeysPatch}
           onSaveStem={(track) => handleSaveStem(track)}
           onExportTrackMidi={handleExportTrackMidi}
+          onLoadAudioLoopFile={handleLoadAudioLoopFile}
+          onClearAudioLoop={handleClearAudioLoop}
+          onChangeAudioLoopMixer={handleChangeAudioLoopMixer}
         />
 
         <FocusDrawer
@@ -803,9 +939,9 @@ export function App() {
               tone={tone}
               onChangeTone={setTone}
               engineMode={engineMode}
-              sf2Meta={sf2Meta}
-              sf2Loading={sf2Loading}
-              sf2Status={sf2Status}
+              sf2MetaBySlot={sf2MetaBySlot}
+              sf2LoadingSlot={sf2LoadingSlot}
+              sf2StatusBySlot={sf2StatusBySlot}
               onLoadSf2File={handleLoadSf2File}
               onClearSf2={handleClearSf2}
             />

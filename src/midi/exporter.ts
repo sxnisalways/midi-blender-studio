@@ -6,6 +6,7 @@ import {
 } from '../data/styleDna';
 import {
   buildPatternSequence,
+  getEffectiveBpm,
   SequenceConfig,
   TrackId,
 } from './patternEngine';
@@ -74,8 +75,9 @@ function buildTrackChunk(rawEvents: RawMidiEvent[]): number[] {
 }
 
 function buildConductorChunk(config: SequenceConfig, label = 'MIDI Blender Studio'): number[] {
+  const effectiveBpm = getEffectiveBpm(config.bpm, config.halfTime);
   const microsecondsPerQuarter = Math.round(
-    60_000_000 / Math.max(40, Math.min(240, config.bpm))
+    60_000_000 / Math.max(20, Math.min(240, effectiveBpm))
   );
   const conductorEvents: RawMidiEvent[] = [
     {
@@ -245,9 +247,11 @@ export function exportSingleTrackMidiBytes(
 export function downloadMidiFile(config: SequenceConfig, filename?: string): string {
   const bytes = exportMidiBytes(config);
   const sigSlug = config.timeSig.replace('/', '-');
+  const effBpm = getEffectiveBpm(config.bpm, config.halfTime);
+  const tempoSlug = config.halfTime ? `${effBpm}bpm-half` : `${config.bpm}bpm`;
   const safeName =
     filename ??
-    `midi-blender-${sigSlug}-${config.key}-${config.bpm}bpm-${config.bars}bars.mid`;
+    `midi-blender-${sigSlug}-${config.key}-${tempoSlug}-${config.bars}bars.mid`;
   return triggerBlobDownload(bytes, safeName);
 }
 
@@ -258,8 +262,10 @@ export function downloadTrackMidiFile(
 ): string {
   const bytes = exportSingleTrackMidiBytes(config, track);
   const sigSlug = config.timeSig.replace('/', '-');
+  const effBpm = getEffectiveBpm(config.bpm, config.halfTime);
+  const tempoSlug = config.halfTime ? `${effBpm}bpm-half` : `${config.bpm}bpm`;
   const safeName =
     filename ??
-    `midi-blender-${track}-${sigSlug}-${config.key}-${config.bpm}bpm-${config.bars}bars.mid`;
+    `midi-blender-${track}-${sigSlug}-${config.key}-${tempoSlug}-${config.bars}bars.mid`;
   return triggerBlobDownload(bytes, safeName);
 }

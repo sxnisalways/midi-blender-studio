@@ -3,7 +3,16 @@ const DB_VERSION = 1;
 const STORE_NAME = 'soundfonts';
 const ACTIVE_KEY = 'active-sf2';
 
+export type Sf2Slot = 'master' | 'drums' | 'bass' | 'keys';
+export const SF2_SLOTS: readonly Sf2Slot[] = ['master', 'drums', 'bass', 'keys'];
+export const SF2_RAM_WARNING_BYTES = 200 * 1024 * 1024; // 200 MB iPad Safari RAM guard
+
+function slotKey(slot: Sf2Slot): string {
+  return slot === 'master' ? ACTIVE_KEY : `slot-${slot}`;
+}
+
 export interface Sf2Metadata {
+  slot?: Sf2Slot;
   name: string;
   size: number;
   updatedAt: number;
@@ -33,11 +42,16 @@ function openDatabase(): Promise<IDBDatabase> {
   });
 }
 
-export async function saveSf2(name: string, data: ArrayBuffer): Promise<Sf2Metadata> {
+export async function saveSf2(
+  name: string,
+  data: ArrayBuffer,
+  slot: Sf2Slot = 'master'
+): Promise<Sf2Metadata> {
   const db = await openDatabase();
   const copy = data.slice(0);
   const record: Sf2Record = {
-    id: ACTIVE_KEY,
+    id: slotKey(slot),
+    slot,
     name,
     size: copy.byteLength,
     data: copy,
@@ -51,6 +65,7 @@ export async function saveSf2(name: string, data: ArrayBuffer): Promise<Sf2Metad
     tx.oncomplete = () => {
       db.close();
       resolve({
+        slot,
         name: record.name,
         size: record.size,
         updatedAt: record.updatedAt,
@@ -63,12 +78,12 @@ export async function saveSf2(name: string, data: ArrayBuffer): Promise<Sf2Metad
   });
 }
 
-export async function loadSf2(): Promise<Sf2Record | null> {
+export async function loadSf2(slot: Sf2Slot = 'master'): Promise<Sf2Record | null> {
   const db = await openDatabase();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readonly');
     const store = tx.objectStore(STORE_NAME);
-    const req = store.get(ACTIVE_KEY);
+    const req = store.get(slotKey(slot));
     req.onsuccess = () => {
       db.close();
       const result = req.result as Sf2Record | undefined;
@@ -81,22 +96,50 @@ export async function loadSf2(): Promise<Sf2Record | null> {
   });
 }
 
-export async function getSf2Metadata(): Promise<Sf2Metadata | null> {
-  const record = await loadSf2();
+export async function getSf2Metadata(
+  slot: Sf2Slot = 'master'
+): Promise<Sf2Metadata | null> {
+  const record = await loadSf2(slot);
   if (!record) return null;
   return {
+    slot: record.slot ?? slot,
     name: record.name,
     size: record.size,
     updatedAt: record.updatedAt,
   };
 }
 
-export async function clearSf2(): Promise<void> {
+export async function getAllSf2Metadata(): Promise<Record<Sf2Slot, Sf2Metadata | null>> {
+  const entries = await Promise.all(
+    SF2_SLOTS.map(async (slot) => [slot, await getSf2Metadata(slot)] as const)
+  );
+  return {
+    master: entries.find(([s]) => s === 'master')?.[1] ?? null,
+    drums: entries.find(([s]) => s === 'drums')?.[1] ?? null,
+    bass: entries.find(([s]) => s === 'bass')?.[1] ?? null,
+    keys: entries.find(([s]) => s === 'keys')?.[1] ?? null,
+  };
+}
+
+export function getTotalSf2Bytes(
+  meta: Partial<Record<Sf2Slot, Sf2Metadata | null>>
+): number {
+  let total = 0;
+  for (const slot of SF2_SLOTS) {
+    const size = meta[slot]?.size;
+    if (typeof size === 'number' && Number.isFinite(size) && size > 0) {
+      total += size;
+    }
+  }
+  return total;
+}
+
+export async function clearSf2(slot: Sf2Slot = 'master'): Promise<void> {
   const db = await openDatabase();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite');
     const store = tx.objectStore(STORE_NAME);
-    store.delete(ACTIVE_KEY);
+    store.delete(slotKey(slot));
     tx.oncomplete = () => {
       db.close();
       resolve();

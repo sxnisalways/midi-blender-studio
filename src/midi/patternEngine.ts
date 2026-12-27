@@ -57,6 +57,15 @@ export interface SequenceConfig {
   grooveFeel?: GrooveFeelId;
   autoFill?: boolean;
   smoothVoiceLeading?: boolean;
+  halfTime?: boolean;
+}
+
+export const MIN_BPM = 40;
+export const MAX_BPM = 200;
+
+export function getEffectiveBpm(bpm: number, halfTime?: boolean): number {
+  const clamped = clamp(bpm, MIN_BPM, MAX_BPM);
+  return halfTime ? clamped * 0.5 : clamped;
 }
 
 export interface ScheduledNoteEvent {
@@ -147,6 +156,7 @@ function getBar4FillSpecs(timeSig: TimeSignature): {
  */
 export function buildPatternSequence(config: SequenceConfig): GeneratedSequence {
   const ppqn = config.ppqn ?? PPQN;
+  const effectiveBpm = getEffectiveBpm(config.bpm, config.halfTime);
   const scale = ppqn / 480;
   const ticksPerStep = Math.round(TICKS_PER_STEP * scale);
   const stepsPerBar = getStepsPerBar(config.timeSig);
@@ -196,13 +206,13 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
 
           const phraseProgress =
             h > 0 ? ((bar % 4) * stepsPerBar + step) / (4 * stepsPerBar) : 0;
-          const swingMs = getSwingOffsetMs(step, config.timeSig, config.swing, config.bpm);
-          const swingTicks = msToTicks(swingMs, config.bpm, ppqn);
+          const swingMs = getSwingOffsetMs(step, config.timeSig, config.swing, effectiveBpm);
+          const swingTicks = msToTicks(swingMs, effectiveBpm, ppqn);
 
           const hum = humanizeNote({
             humanizePct: config.humanize,
             timeSig: config.timeSig,
-            bpm: config.bpm,
+            bpm: effectiveBpm,
             ppqn,
             barIndex: bar,
             stepIndex: step,
@@ -229,8 +239,8 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
             stepIndex: step,
             startTick,
             durationTicks,
-            startMs: ticksToMs(startTick, config.bpm, ppqn),
-            durationMs: ticksToMs(durationTicks, config.bpm, ppqn),
+            startMs: ticksToMs(startTick, effectiveBpm, ppqn),
+            durationMs: ticksToMs(durationTicks, effectiveBpm, ppqn),
             humanizeOffsetMs: hum.offsetMs,
             strumOffsetMs: 0,
           });
@@ -243,7 +253,7 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
         const hum = humanizeNote({
           humanizePct: config.humanize,
           timeSig: config.timeSig,
-          bpm: config.bpm,
+          bpm: effectiveBpm,
           ppqn,
           barIndex: bar,
           stepIndex: 0,
@@ -266,8 +276,8 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
           stepIndex: 0,
           startTick,
           durationTicks,
-          startMs: ticksToMs(startTick, config.bpm, ppqn),
-          durationMs: ticksToMs(durationTicks, config.bpm, ppqn),
+          startMs: ticksToMs(startTick, effectiveBpm, ppqn),
+          durationMs: ticksToMs(durationTicks, effectiveBpm, ppqn),
           humanizeOffsetMs: hum.offsetMs,
           strumOffsetMs: 0,
           isFill: true,
@@ -284,12 +294,12 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
             fillSnareSteps.add(spec.step);
           }
           const phraseProgress = ((bar % 4) * stepsPerBar + spec.step) / (4 * stepsPerBar);
-          const swingMs = getSwingOffsetMs(spec.step, config.timeSig, config.swing, config.bpm);
-          const swingTicks = msToTicks(swingMs, config.bpm, ppqn);
+          const swingMs = getSwingOffsetMs(spec.step, config.timeSig, config.swing, effectiveBpm);
+          const swingTicks = msToTicks(swingMs, effectiveBpm, ppqn);
           const hum = humanizeNote({
             humanizePct: config.humanize,
             timeSig: config.timeSig,
-            bpm: config.bpm,
+            bpm: effectiveBpm,
             ppqn,
             barIndex: bar,
             stepIndex: spec.step,
@@ -315,8 +325,8 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
             stepIndex: spec.step,
             startTick,
             durationTicks,
-            startMs: ticksToMs(startTick, config.bpm, ppqn),
-            durationMs: ticksToMs(durationTicks, config.bpm, ppqn),
+            startMs: ticksToMs(startTick, effectiveBpm, ppqn),
+            durationMs: ticksToMs(durationTicks, effectiveBpm, ppqn),
             humanizeOffsetMs: hum.offsetMs,
             strumOffsetMs: 0,
             isFill: true,
@@ -336,12 +346,12 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
           }
           const baseGhostVel = Math.round(25 + seededRandom(seed, bar, step, 919) * 20);
           const phraseProgress = ((bar % 4) * stepsPerBar + step) / (4 * stepsPerBar);
-          const swingMs = getSwingOffsetMs(step, config.timeSig, config.swing, config.bpm);
-          const swingTicks = msToTicks(swingMs, config.bpm, ppqn);
+          const swingMs = getSwingOffsetMs(step, config.timeSig, config.swing, effectiveBpm);
+          const swingTicks = msToTicks(swingMs, effectiveBpm, ppqn);
           const hum = humanizeNote({
             humanizePct: config.humanize,
             timeSig: config.timeSig,
-            bpm: config.bpm,
+            bpm: effectiveBpm,
             ppqn,
             barIndex: bar,
             stepIndex: step,
@@ -368,8 +378,8 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
             stepIndex: step,
             startTick,
             durationTicks,
-            startMs: ticksToMs(startTick, config.bpm, ppqn),
-            durationMs: ticksToMs(durationTicks, config.bpm, ppqn),
+            startMs: ticksToMs(startTick, effectiveBpm, ppqn),
+            durationMs: ticksToMs(durationTicks, effectiveBpm, ppqn),
             humanizeOffsetMs: hum.offsetMs,
             strumOffsetMs: 0,
             isGhost: true,
@@ -388,13 +398,13 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
         if (midiNote === null) continue;
 
         const phraseProgress = h > 0 ? ((bar % 4) * stepsPerBar + step) / (4 * stepsPerBar) : 0;
-        const swingMs = getSwingOffsetMs(step, config.timeSig, config.swing, config.bpm);
-        const swingTicks = msToTicks(swingMs, config.bpm, ppqn);
+        const swingMs = getSwingOffsetMs(step, config.timeSig, config.swing, effectiveBpm);
+        const swingTicks = msToTicks(swingMs, effectiveBpm, ppqn);
 
         const hum = humanizeNote({
           humanizePct: config.humanize,
           timeSig: config.timeSig,
-          bpm: config.bpm,
+          bpm: effectiveBpm,
           ppqn,
           barIndex: bar,
           stepIndex: step,
@@ -422,8 +432,8 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
           stepIndex: step,
           startTick,
           durationTicks,
-          startMs: ticksToMs(startTick, config.bpm, ppqn),
-          durationMs: ticksToMs(durationTicks, config.bpm, ppqn),
+          startMs: ticksToMs(startTick, effectiveBpm, ppqn),
+          durationMs: ticksToMs(durationTicks, effectiveBpm, ppqn),
           humanizeOffsetMs: hum.offsetMs,
           strumOffsetMs: 0,
         });
@@ -449,12 +459,12 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
             )
           );
           const phraseProgress = ((bar % 4) * stepsPerBar + lastStep) / (4 * stepsPerBar);
-          const swingMs = getSwingOffsetMs(lastStep, config.timeSig, config.swing, config.bpm);
-          const swingTicks = msToTicks(swingMs, config.bpm, ppqn);
+          const swingMs = getSwingOffsetMs(lastStep, config.timeSig, config.swing, effectiveBpm);
+          const swingTicks = msToTicks(swingMs, effectiveBpm, ppqn);
           const hum = humanizeNote({
             humanizePct: config.humanize,
             timeSig: config.timeSig,
-            bpm: config.bpm,
+            bpm: effectiveBpm,
             ppqn,
             barIndex: bar,
             stepIndex: lastStep,
@@ -485,8 +495,8 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
             stepIndex: lastStep,
             startTick,
             durationTicks,
-            startMs: ticksToMs(startTick, config.bpm, ppqn),
-            durationMs: ticksToMs(durationTicks, config.bpm, ppqn),
+            startMs: ticksToMs(startTick, effectiveBpm, ppqn),
+            durationMs: ticksToMs(durationTicks, effectiveBpm, ppqn),
             humanizeOffsetMs: hum.offsetMs,
             strumOffsetMs: 0,
             isPassing: true,
@@ -512,8 +522,8 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
         strumTriggerIdx++;
 
         const phraseProgress = h > 0 ? ((bar % 4) * stepsPerBar + step) / (4 * stepsPerBar) : 0;
-        const swingMs = getSwingOffsetMs(step, config.timeSig, config.swing, config.bpm);
-        const swingTicks = msToTicks(swingMs, config.bpm, ppqn);
+        const swingMs = getSwingOffsetMs(step, config.timeSig, config.swing, effectiveBpm);
+        const swingTicks = msToTicks(swingMs, effectiveBpm, ppqn);
         const gate = Math.max(1, synthStep.gateSteps ?? 4);
         const chordNotes = voiceLedChords[bar];
 
@@ -524,13 +534,13 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
             ? barStartTick + nextTriggerStep * ticksPerStep
             : (bar + 1) * ticksPerBar;
         const releaseGapMs = 30 + 30 * h;
-        const releaseGapTicks = h > 0 ? msToTicks(releaseGapMs, config.bpm, ppqn) : 0;
+        const releaseGapTicks = h > 0 ? msToTicks(releaseGapMs, effectiveBpm, ppqn) : 0;
 
         chordNotes.forEach((midiNote, idx) => {
           const hum = humanizeNote({
             humanizePct: config.humanize,
             timeSig: config.timeSig,
-            bpm: config.bpm,
+            bpm: effectiveBpm,
             ppqn,
             barIndex: bar,
             stepIndex: step,
@@ -568,8 +578,8 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
             stepIndex: step,
             startTick,
             durationTicks,
-            startMs: ticksToMs(startTick, config.bpm, ppqn),
-            durationMs: ticksToMs(durationTicks, config.bpm, ppqn),
+            startMs: ticksToMs(startTick, effectiveBpm, ppqn),
+            durationMs: ticksToMs(durationTicks, effectiveBpm, ppqn),
             humanizeOffsetMs: hum.offsetMs,
             strumOffsetMs: hum.strumOffsetMs,
             strumDirection,
@@ -584,7 +594,7 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
   return {
     events,
     totalTicks,
-    totalMs: ticksToMs(totalTicks, config.bpm, ppqn),
+    totalMs: ticksToMs(totalTicks, effectiveBpm, ppqn),
     ticksPerBar,
     stepsPerBar,
     ppqn,
