@@ -5,7 +5,46 @@ import {
   getBassPatchMeta,
   getKeysPatchMeta,
   KeysPatchId,
+  TimeSignature,
 } from '../data/styleDna';
+
+export interface TapTempoResult {
+  bpm: number | null;
+  taps: number[];
+}
+
+/**
+ * Pure rolling-average Tap Tempo calculation.
+ * Resets tap history if idle longer than resetGapMs (default 2500ms).
+ * Clamps output BPM between minBpm (40) and maxBpm (200).
+ */
+export function computeTapTempoBpm(
+  prevTapsMs: number[],
+  nowMs: number,
+  minBpm = 40,
+  maxBpm = 200,
+  resetGapMs = 2500
+): TapTempoResult {
+  const last = prevTapsMs[prevTapsMs.length - 1];
+  const base =
+    last !== undefined && nowMs - last > resetGapMs ? [] : [...prevTapsMs];
+  const taps = [...base, nowMs].slice(-6);
+  if (taps.length < 3) {
+    return { bpm: null, taps };
+  }
+  const intervals: number[] = [];
+  for (let i = 1; i < taps.length; i++) {
+    const diff = taps[i] - taps[i - 1];
+    if (diff > 50) intervals.push(diff);
+  }
+  if (intervals.length < 2) {
+    return { bpm: null, taps };
+  }
+  const avgMs = intervals.reduce((a, b) => a + b, 0) / intervals.length;
+  const rawBpm = 60_000 / avgMs;
+  const bpm = Math.max(minBpm, Math.min(maxBpm, Math.round(rawBpm)));
+  return { bpm, taps };
+}
 import {
   buildPatternSequence,
   GeneratedSequence,
@@ -251,6 +290,16 @@ export class SoundEngine {
 
   private sequenceConfig: SequenceConfig | null = null;
   private sequence: GeneratedSequence | null = null;
+  private customSequence: GeneratedSequence | null = null;
+  private customBars: number | null = null;
+  private customTimeSig: TimeSignature | null = null;
+  private customBpm: number | null = null;
+  private customHalfTime: boolean | null = null;
+
+  private metronomeEnabled = false;
+  private lastClickBeatKey = '';
+  private countInTimer: ReturnType<typeof setTimeout> | null = null;
+  private countInResolve: ((completed: boolean) => void) | null = null;
 
   private playing = false;
   private schedulerTimer: ReturnType<typeof setInterval> | null = null;
@@ -456,9 +505,21 @@ export class SoundEngine {
     this.updateAudioLoopPlaybackRate();
   }
 
+  setMetronomeEnabled(enabled: boolean): void {
+    this.metronomeEnabled = enabled;
+  }
+
+  private getEffectivePlaybackBpm(): number {
+    if (this.customBpm !== null) {
+      return getEffectiveBpm(this.customBpm, Boolean(this.customHalfTime));
+    }
+    if (!this.sequenceConfig) return 120;
+    return getEffectiveBpm(this.sequenceConfig.bpm, this.sequenceConfig.halfTime);
+  }
+
   private computeAudioLoopRate(): number {
-    if (!this.audioLoopMixer.syncBpm || !this.sequenceConfig) return 1;
-    const effBpm = getEffectiveBpm(this.sequenceConfig.bpm, this.sequenceConfig.halfTime);
+    if (!this.audioLoopMixer.syncBpm || (!this.sequenceConfig && this.customBpm === null)) return 1;
+    const effBpm = this.getEffectivePlaybackBpm();
     const srcBpm = Math.max(40, Math.min(200, this.audioLoopMixer.sourceBpm || 120));
     return clamp(effBpm / srcBpm, 0.25, 4);
   }
@@ -524,7 +585,28 @@ export class SoundEngine {
 
   setSequenceConfig(config: SequenceConfig): void {
     this.sequenceConfig = config;
+    this.customSequence = null;
+    this.customBars = null;
+    this.customTimeSig = null;
+    this.customBpm = null;
+    this.customHalfTime = null;
     this.sequence = buildPatternSequence(config);
+    this.updateAudioLoopPlaybackRate();
+  }
+
+  setSongSequence(
+    seq: GeneratedSequence,
+    bars: number,
+    timeSig: TimeSignature,
+    bpm: number,
+    halfTime: boolean
+  ): void {
+    this.customSequence = seq;
+    this.customBars = bars;
+    this.customTimeSig = timeSig;
+    this.customBpm = bpm;
+    this.customHalfTime = halfTime;
+    this.sequence = seq;
     this.updateAudioLoopPlaybackRate();
   }
 
@@ -648,17 +730,106 @@ export class SoundEngine {
     this.triggerDrumSample(lane, this.ctx.currentTime, velNorm);
   }
 
+  private triggerClick(whenSec: number, accent: boolean): void {
+    if (!this.ctx) return;
+    try {
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = accent ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(accent ? 1420 : 940, whenSec);
+      osc.frequency.exponentialRampToValueAtTime(accent ? 680 : 480, whenSec + 0.032);
+      gain.gain.setValueAtTime(accent ? 0.28 : 0.16, whenSec);
+      gain.gain.exponentialRampToValueAtTime(0.001, whenSec + 0.045);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(whenSec);
+      osc.stop(whenSec + 0.05);
+    } catch {
+      // Ignore oscillator scheduling errors in restricted contexts
+    }
+  }
+
+  cancelCountIn(): void {
+    if (this.countInTimer) {
+      clearTimeout(this.countInTimer);
+      this.countInTimer = null;
+    }
+    if (this.countInResolve) {
+      const resolve = this.countInResolve;
+      this.countInResolve = null;
+      resolve(false);
+    }
+  }
+
+  /**
+   * Plays 1 bar of woodblock/click count-in (accented beat 1; 4 beats in 4/4, 6 beats in 6/8).
+   * Resolves true if completed, false if cancelled via stop()/cancelCountIn().
+   */
+  async playCountIn(
+    timeSig: TimeSignature,
+    bpm: number,
+    halfTime = false,
+    onBeat?: (beat: number, totalBeats: number) => void
+  ): Promise<boolean> {
+    this.cancelCountIn();
+    await this.ensureAudioReady();
+    const effBpm = getEffectiveBpm(bpm, halfTime);
+    const totalBeats = timeSig === '6/8' ? 6 : 4;
+    const beatDurSec =
+      timeSig === '6/8' ? 60 / effBpm / 2 : 60 / effBpm;
+    const totalMs = totalBeats * beatDurSec * 1000;
+
+    if (this.ctx) {
+      const startSec = this.ctx.currentTime + 0.04;
+      for (let i = 0; i < totalBeats; i++) {
+        this.triggerClick(startSec + i * beatDurSec, i === 0);
+      }
+    }
+
+    if (onBeat) onBeat(1, totalBeats);
+
+    return new Promise<boolean>((resolve) => {
+      this.countInResolve = resolve;
+      const beatTimers: ReturnType<typeof setTimeout>[] = [];
+      for (let i = 1; i < totalBeats; i++) {
+        const bt = setTimeout(() => {
+          if (this.countInResolve === resolve && onBeat) {
+            onBeat(i + 1, totalBeats);
+          }
+          this.activeTimeouts.delete(bt);
+        }, i * beatDurSec * 1000);
+        beatTimers.push(bt);
+        this.activeTimeouts.add(bt);
+      }
+
+      this.countInTimer = setTimeout(() => {
+        for (const bt of beatTimers) {
+          clearTimeout(bt);
+          this.activeTimeouts.delete(bt);
+        }
+        this.countInTimer = null;
+        if (this.countInResolve === resolve) {
+          this.countInResolve = null;
+          resolve(true);
+        }
+      }, totalMs);
+    });
+  }
+
   async play(): Promise<void> {
     await this.ensureAudioReady();
     if (this.playing) return;
 
-    if (this.sequenceConfig) {
+    if (this.customSequence) {
+      this.sequence = this.customSequence;
+    } else if (this.sequenceConfig) {
       this.sequence = buildPatternSequence(this.sequenceConfig);
     }
 
     this.playing = true;
     this.lastScheduledMs = -1;
     this.lastUiStepKey = '';
+    this.lastClickBeatKey = '';
 
     if (!this.ctx) {
       // Headless / test environment graceful fallback
@@ -671,6 +842,7 @@ export class SoundEngine {
   }
 
   stop(): void {
+    this.cancelCountIn();
     this.playing = false;
     if (this.schedulerTimer) {
       clearInterval(this.schedulerTimer);
@@ -682,11 +854,13 @@ export class SoundEngine {
     this.stopAudioLoop();
     this.lastScheduledMs = -1;
     this.lastUiStepKey = '';
+    this.lastClickBeatKey = '';
   }
 
   rewind(): void {
     this.lastScheduledMs = -1;
     this.lastUiStepKey = '';
+    this.lastClickBeatKey = '';
     if (this.ctx && this.playing) {
       this.loopStartTime = this.ctx.currentTime + 0.02;
       this.startAudioLoopAt(this.loopStartTime);
@@ -712,21 +886,46 @@ export class SoundEngine {
       const loops = Math.floor(elapsedMs / totalMs);
       this.loopStartTime += (loops * totalMs) / 1000;
       this.lastScheduledMs = -1;
+      this.lastClickBeatKey = '';
     }
 
     const posMs = (nowSec - this.loopStartTime) * 1000;
     const windowEndMs = posMs + lookaheadMs;
+    const activeBars = this.customBars ?? this.sequenceConfig?.bars ?? 4;
+    const activeSig: TimeSignature =
+      this.customTimeSig ?? this.sequenceConfig?.timeSig ?? '6/8';
 
     // Emit UI step playhead update
-    if (posMs >= 0 && this.sequenceConfig) {
-      const barMs = totalMs / this.sequenceConfig.bars;
-      const bar = Math.floor(posMs / barMs) % this.sequenceConfig.bars;
+    if (posMs >= 0 && activeBars > 0) {
+      const barMs = totalMs / activeBars;
+      const bar = Math.floor(posMs / barMs) % activeBars;
       const stepMs = barMs / this.sequence.stepsPerBar;
       const step = Math.floor((posMs % barMs) / stepMs) % this.sequence.stepsPerBar;
       const key = `${bar}:${step}`;
       if (key !== this.lastUiStepKey) {
         this.lastUiStepKey = key;
         for (const cb of this.stepListeners) cb(bar, step);
+      }
+    }
+
+    // Subtle live metronome click on main beats (never exported to .mid)
+    if (this.metronomeEnabled && activeBars > 0) {
+      const barMs = totalMs / activeBars;
+      const beatsPerBar = activeSig === '6/8' ? 6 : 4;
+      const beatMs = barMs / beatsPerBar;
+      const firstBeat = Math.max(0, Math.floor((this.lastScheduledMs + 0.01) / beatMs));
+      const lastBeat = Math.floor(windowEndMs / beatMs);
+      for (let b = firstBeat; b <= lastBeat; b++) {
+        const beatStartMs = b * beatMs;
+        if (beatStartMs >= totalMs) continue;
+        if (beatStartMs > this.lastScheduledMs && beatStartMs <= windowEndMs) {
+          const clickKey = `b:${b}`;
+          if (clickKey !== this.lastClickBeatKey) {
+            this.lastClickBeatKey = clickKey;
+            const whenSec = Math.max(nowSec, this.loopStartTime + beatStartMs / 1000);
+            this.triggerClick(whenSec, b % beatsPerBar === 0);
+          }
+        }
       }
     }
 

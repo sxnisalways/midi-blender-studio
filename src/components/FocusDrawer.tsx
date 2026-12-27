@@ -3,22 +3,25 @@ import {
   ChevronDown,
   ChevronUp,
   Drum,
+  FolderOpen,
   Library,
   SlidersHorizontal,
   Sparkles,
 } from 'lucide-react';
 
-export type FocusDrawerTab = 'drums' | 'dna' | 'stems' | 'fx';
+export type FocusDrawerTab = 'drums' | 'dna' | 'stems' | 'projects' | 'fx';
 
 interface FocusDrawerProps {
   activeTab: FocusDrawerTab;
   collapsed: boolean;
   stemCount: number;
+  projectCount: number;
   onChangeTab: (tab: FocusDrawerTab) => void;
   onToggleCollapsed: () => void;
   drumsPanel: ReactNode;
   dnaPanel: ReactNode;
   stemsPanel: ReactNode;
+  projectsPanel: ReactNode;
   fxPanel: ReactNode;
 }
 
@@ -31,6 +34,7 @@ const TAB_ITEMS: {
   { id: 'drums', label: 'Drum Editor', accentClass: 'text-[#F59E0B]', icon: Drum },
   { id: 'dna', label: 'Chords & DNA', accentClass: 'text-[#A855F7]', icon: Sparkles },
   { id: 'stems', label: 'Stems', accentClass: 'text-[#22C55E]', icon: Library },
+  { id: 'projects', label: 'Projects', accentClass: 'text-[#38BDF8]', icon: FolderOpen },
   { id: 'fx', label: 'FX / SF2', accentClass: 'text-[#38BDF8]', icon: SlidersHorizontal },
 ];
 
@@ -38,11 +42,13 @@ export function FocusDrawer({
   activeTab,
   collapsed,
   stemCount,
+  projectCount,
   onChangeTab,
   onToggleCollapsed,
   drumsPanel,
   dnaPanel,
   stemsPanel,
+  projectsPanel,
   fxPanel,
 }: FocusDrawerProps) {
   const tabRefs = useRef<Partial<Record<FocusDrawerTab, HTMLButtonElement | null>>>({});
@@ -70,6 +76,7 @@ export function FocusDrawer({
     { id: 'drums', content: drumsPanel },
     { id: 'dna', content: dnaPanel },
     { id: 'stems', content: stemsPanel },
+    { id: 'projects', content: projectsPanel },
     { id: 'fx', content: fxPanel },
   ];
 
@@ -116,6 +123,11 @@ export function FocusDrawer({
                 {item.id === 'stems' && stemCount > 0 && (
                   <span className="font-lcd rounded-full bg-[#22C55E]/20 px-1.5 py-0 text-[10px] font-bold text-[#22C55E]">
                     {stemCount}
+                  </span>
+                )}
+                {item.id === 'projects' && projectCount > 0 && (
+                  <span className="font-lcd rounded-full bg-[#38BDF8]/20 px-1.5 py-0 text-[10px] font-bold text-[#38BDF8]">
+                    {projectCount}
                   </span>
                 )}
               </button>

@@ -46,6 +46,7 @@ interface TrackTimelineProps {
   audioLoopMixer: AudioLoopMixerState;
   audioLoopLoading: boolean;
   onSelectTrack: (track: TrackId) => void;
+  onEditChordBar?: (barIndex: number) => void;
   onChangeTrackMixer: (track: TrackId, patch: Partial<TrackMixerState>) => void;
   onChangeBassPatch: (patch: BassPatchId) => void;
   onChangeKeysPatch: (patch: KeysPatchId) => void;
@@ -262,6 +263,7 @@ export function TrackTimeline({
   audioLoopMixer,
   audioLoopLoading,
   onSelectTrack,
+  onEditChordBar,
   onChangeTrackMixer,
   onChangeBassPatch,
   onChangeKeysPatch,
@@ -673,7 +675,13 @@ export function TrackTimeline({
                         key={`${meta.id}-bar-${barIdx}`}
                         type="button"
                         aria-label={`${meta.name} Bar ${barIdx + 1}${meta.id !== 'drums' ? ` ${chordSymbol}` : ''}`}
-                        onClick={() => onSelectTrack(meta.id)}
+                        onClick={() => {
+                          if (meta.id !== 'drums' && onEditChordBar) {
+                            onEditChordBar(barIdx);
+                          } else {
+                            onSelectTrack(meta.id);
+                          }
+                        }}
                         style={{
                           backgroundColor: meta.regionBg,
                           borderColor: isSelected || isCurrentBar

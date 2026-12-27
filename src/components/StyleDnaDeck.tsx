@@ -1,6 +1,7 @@
 import { useRef } from 'react';
 import { FileDown, FileUp, Sparkles } from 'lucide-react';
 import { StyleDnaPack } from '../data/styleDna';
+import { ChordEditor } from './ChordEditor';
 
 interface StyleDnaDeckProps {
   presets: StyleDnaPack[];
@@ -10,7 +11,12 @@ interface StyleDnaDeckProps {
   swing: number;
   density: number;
   chords: string[];
+  sectionBars: 4 | 8;
   currentBar: number;
+  selectedChordBar: number | null;
+  onSelectChordBar: (idx: number | null) => void;
+  onUpdateChord: (barIndex: number, chord: string) => void;
+  onApplyChordList: (chords: string[]) => void;
   onSelectPreset: (id: string) => void;
   onSelectBlendPreset: (id: string) => void;
   onChangeBlendPct: (val: number) => void;
@@ -29,7 +35,12 @@ export function StyleDnaDeck({
   swing,
   density,
   chords,
+  sectionBars,
   currentBar,
+  selectedChordBar,
+  onSelectChordBar,
+  onUpdateChord,
+  onApplyChordList,
   onSelectPreset,
   onSelectBlendPreset,
   onChangeBlendPct,
@@ -40,7 +51,6 @@ export function StyleDnaDeck({
   dnaStatus,
 }: StyleDnaDeckProps) {
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const activeChordIdx = currentBar % Math.max(1, chords.length);
 
   return (
     <div>
@@ -137,114 +147,94 @@ export function StyleDnaDeck({
         })}
       </div>
 
-      {/* Blend, Swing, Density + Chord Strip */}
-      <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 lg:col-span-8">
-          {/* Blend */}
-          <div className="rounded-xl border border-white/[0.09] bg-[#232326] px-3 py-2">
-            <div className="flex items-center justify-between gap-1">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#A1A1AA]">
-                Blend
-              </span>
-              <select
-                aria-label="Blend target style"
-                value={blendPresetId}
-                onChange={(e) => onSelectBlendPreset(e.target.value)}
-                className="max-w-[110px] truncate rounded bg-[#111214] px-1.5 py-0.5 text-[10px] font-medium text-[#E4E4E7] focus:outline-none"
-              >
-                {presets.map((p) => (
-                  <option key={p.id} value={p.id} className="bg-[#1C1C1E]">
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-              <span className="font-lcd text-xs font-bold text-[#A855F7]">
-                {blendPct}%
-              </span>
-            </div>
-            <input
-              type="range"
-              aria-label="DNA Blend percentage"
-              min={0}
-              max={100}
-              value={blendPct}
-              onChange={(e) => onChangeBlendPct(Number(e.target.value))}
-              className="studio-slider studio-slider-keys"
-            />
+      {/* Blend, Swing, Density */}
+      <div className="mb-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+        {/* Blend */}
+        <div className="rounded-xl border border-white/[0.09] bg-[#232326] px-3 py-2">
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#A1A1AA]">
+              Blend
+            </span>
+            <select
+              aria-label="Blend target style"
+              value={blendPresetId}
+              onChange={(e) => onSelectBlendPreset(e.target.value)}
+              className="max-w-[110px] truncate rounded bg-[#111214] px-1.5 py-0.5 text-[10px] font-medium text-[#E4E4E7] focus:outline-none"
+            >
+              {presets.map((p) => (
+                <option key={p.id} value={p.id} className="bg-[#1C1C1E]">
+                  {p.name}
+                </option>
+              ))}
+            </select>
+            <span className="font-lcd text-xs font-bold text-[#A855F7]">
+              {blendPct}%
+            </span>
           </div>
-
-          {/* Swing */}
-          <div className="rounded-xl border border-white/[0.09] bg-[#232326] px-3 py-2">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#A1A1AA]">
-                Swing
-              </span>
-              <span className="font-lcd text-xs font-bold text-[#38BDF8]">
-                {swing}%
-              </span>
-            </div>
-            <input
-              type="range"
-              aria-label="Swing percentage"
-              min={0}
-              max={100}
-              value={swing}
-              onChange={(e) => onChangeSwing(Number(e.target.value))}
-              className="studio-slider studio-slider-bass"
-            />
-          </div>
-
-          {/* Density */}
-          <div className="rounded-xl border border-white/[0.09] bg-[#232326] px-3 py-2">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#A1A1AA]">
-                Density
-              </span>
-              <span className="font-lcd text-xs font-bold text-[#22C55E]">
-                {density}%
-              </span>
-            </div>
-            <input
-              type="range"
-              aria-label="Pattern density percentage"
-              min={20}
-              max={100}
-              value={density}
-              onChange={(e) => onChangeDensity(Number(e.target.value))}
-              className="studio-slider studio-slider-accent"
-            />
-          </div>
+          <input
+            type="range"
+            aria-label="DNA Blend percentage"
+            min={0}
+            max={100}
+            value={blendPct}
+            onChange={(e) => onChangeBlendPct(Number(e.target.value))}
+            className="studio-slider studio-slider-keys"
+          />
         </div>
 
-        {/* 4-Bar Chord Progression Strip */}
-        <div className="flex flex-col justify-center rounded-xl border border-white/[0.09] bg-[#111214] p-2 lg:col-span-4">
-          <div className="mb-1.5 flex items-center justify-between px-1">
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-[#A1A1AA]">
-              Voice-Led Progression
+        {/* Swing */}
+        <div className="rounded-xl border border-white/[0.09] bg-[#232326] px-3 py-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#A1A1AA]">
+              Swing
             </span>
-            <span className="font-lcd text-[10px] text-[#A1A1AA]">
-              {chords.length} BARS
+            <span className="font-lcd text-xs font-bold text-[#38BDF8]">
+              {swing}%
             </span>
           </div>
-          <div className="grid grid-cols-4 gap-1.5">
-            {chords.slice(0, 4).map((chord, idx) => {
-              const active = idx === activeChordIdx;
-              return (
-                <div
-                  key={`${chord}-${idx}`}
-                  className={`font-lcd flex min-h-[44px] items-center justify-center rounded-lg border px-1 text-center text-xs font-bold transition ${
-                    active
-                      ? 'border-[#A855F7]/80 bg-[#A855F7]/20 text-[#D8B4FE]'
-                      : 'border-white/[0.09] bg-[#232326] text-[#E4E4E7]'
-                  }`}
-                >
-                  {chord}
-                </div>
-              );
-            })}
+          <input
+            type="range"
+            aria-label="Swing percentage"
+            min={0}
+            max={100}
+            value={swing}
+            onChange={(e) => onChangeSwing(Number(e.target.value))}
+            className="studio-slider studio-slider-bass"
+          />
+        </div>
+
+        {/* Density */}
+        <div className="rounded-xl border border-white/[0.09] bg-[#232326] px-3 py-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#A1A1AA]">
+              Density
+            </span>
+            <span className="font-lcd text-xs font-bold text-[#22C55E]">
+              {density}%
+            </span>
           </div>
+          <input
+            type="range"
+            aria-label="Pattern density percentage"
+            min={20}
+            max={100}
+            value={density}
+            onChange={(e) => onChangeDensity(Number(e.target.value))}
+            className="studio-slider studio-slider-accent"
+          />
         </div>
       </div>
+
+      {/* Interactive Editable Chord Picker + Quick Paste */}
+      <ChordEditor
+        chords={chords}
+        bars={sectionBars}
+        currentBar={currentBar}
+        selectedBarIndex={selectedChordBar}
+        onSelectBarIndex={onSelectChordBar}
+        onUpdateChord={onUpdateChord}
+        onApplyChordList={onApplyChordList}
+      />
     </div>
   );
 }

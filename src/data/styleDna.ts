@@ -207,67 +207,96 @@ export interface ParsedChord {
   scaleIntervals: number[];
 }
 
-export function parseRomanChord(roman: string, key: MusicalKey): ParsedChord {
-  const trimmed = roman.trim();
-  const match = /^([b#]?)(VII|VI|IV|V|III|II|I|vii|vi|iv|v|iii|ii|i)(.*)$/.exec(trimmed);
-  const keySemitone = KEY_TO_SEMITONE[key] ?? 0;
+export const CHORD_ROOTS: MusicalKey[] = [
+  'C',
+  'Db',
+  'D',
+  'Eb',
+  'E',
+  'F',
+  'Gb',
+  'G',
+  'Ab',
+  'A',
+  'Bb',
+  'B',
+];
 
-  if (!match) {
-    const root = 48 + keySemitone;
-    return {
-      symbol: trimmed || 'I',
-      bassMidi: root - 12,
-      voicingMidi: [root + 12, root + 16, root + 19, root + 23],
-      scaleIntervals: [0, 4, 7, 11],
-    };
-  }
+export const CHORD_QUALITIES = [
+  'maj',
+  'm',
+  'maj7',
+  'm7',
+  '7',
+  '6',
+  'add9',
+  'm9',
+  'm6',
+  'sus4',
+] as const;
 
-  const [, accidental, numeral, suffixRaw] = match;
-  const info = ROMAN_TO_DEGREE[numeral];
-  const accOffset = accidental === 'b' ? -1 : accidental === '#' ? 1 : 0;
-  const semitone = MAJOR_SCALE_INTERVALS[info.index] + accOffset;
-  const suffix = suffixRaw.toLowerCase();
+export type ChordQuality = (typeof CHORD_QUALITIES)[number];
 
-  let intervals: number[];
+const NOTE_LETTER_TO_SEMITONE: Record<string, number> = {
+  C: 0,
+  D: 2,
+  E: 4,
+  F: 5,
+  G: 7,
+  A: 9,
+  B: 11,
+};
+
+const SEMITONE_TO_FLAT_ROOT: MusicalKey[] = [
+  'C',
+  'Db',
+  'D',
+  'Eb',
+  'E',
+  'F',
+  'Gb',
+  'G',
+  'Ab',
+  'A',
+  'Bb',
+  'B',
+];
+
+function computeChordIntervals(suffixRaw: string, isMinorDefault: boolean): number[] {
+  const suffix = suffixRaw.toLowerCase().trim();
   const isMinor =
-    (info.isMinorDefault && !suffix.startsWith('maj') && !suffix.startsWith('dom')) ||
-    suffix.startsWith('m') && !suffix.startsWith('maj');
+    (isMinorDefault && !suffix.startsWith('maj') && !suffix.startsWith('dom')) ||
+    (suffix.startsWith('m') && !suffix.startsWith('maj'));
 
-  if (suffix.includes('dim7')) {
-    intervals = [0, 3, 6, 9];
-  } else if (suffix.includes('dim')) {
-    intervals = [0, 3, 6];
-  } else if (suffix.includes('maj9')) {
-    intervals = [0, 4, 7, 11, 14];
-  } else if (suffix.includes('maj7')) {
-    intervals = [0, 4, 7, 11];
-  } else if (suffix.includes('m9')) {
-    intervals = [0, 3, 7, 10, 14];
-  } else if (suffix.includes('m7')) {
-    intervals = [0, 3, 7, 10];
-  } else if (suffix.includes('add9')) {
-    intervals = isMinor ? [0, 3, 7, 14] : [0, 4, 7, 14];
-  } else if (suffix.includes('9')) {
-    intervals = [0, 4, 7, 10, 14];
-  } else if (suffix.includes('6')) {
-    intervals = isMinor ? [0, 3, 7, 9] : [0, 4, 7, 9];
-  } else if (suffix.includes('7')) {
-    intervals = isMinor ? [0, 3, 7, 10] : [0, 4, 7, 10];
-  } else if (suffix.includes('sus4')) {
-    intervals = [0, 5, 7];
-  } else if (suffix.includes('sus2')) {
-    intervals = [0, 2, 7];
-  } else {
-    intervals = isMinor ? [0, 3, 7] : [0, 4, 7];
-  }
+  if (suffix.includes('dim7')) return [0, 3, 6, 9];
+  if (suffix.includes('dim')) return [0, 3, 6];
+  if (suffix.includes('maj9')) return [0, 4, 7, 11, 14];
+  if (suffix.includes('maj7')) return [0, 4, 7, 11];
+  if (suffix.includes('m9')) return [0, 3, 7, 10, 14];
+  if (suffix.includes('m7')) return [0, 3, 7, 10];
+  if (suffix.includes('add9')) return isMinor ? [0, 3, 7, 14] : [0, 4, 7, 14];
+  if (suffix.includes('9')) return [0, 4, 7, 10, 14];
+  if (suffix.includes('6')) return isMinor ? [0, 3, 7, 9] : [0, 4, 7, 9];
+  if (suffix.includes('7')) return isMinor ? [0, 3, 7, 10] : [0, 4, 7, 10];
+  if (suffix.includes('sus4')) return [0, 5, 7];
+  if (suffix.includes('sus2')) return [0, 2, 7];
+  return isMinor ? [0, 3, 7] : [0, 4, 7];
+}
+
+function buildParsedChordFromPitch(
+  symbol: string,
+  absSemitone: number,
+  intervals: number[]
+): ParsedChord {
+  const pc = ((absSemitone % 12) + 12) % 12;
 
   // Keep bass comfortably in E1–D#3 range (MIDI 36–50)
-  let bassMidi = 36 + ((keySemitone + semitone + 120) % 12);
+  let bassMidi = 36 + pc;
   if (bassMidi > 47) bassMidi -= 12;
   if (bassMidi < 36) bassMidi += 12;
 
   // Keep chord root near middle C (MIDI 57–68) with warm open voicing
-  const chordRoot = 60 + (((keySemitone + semitone) % 12) + 12) % 12;
+  const chordRoot = 60 + pc;
   const voicingMidi = intervals.map((iv, idx) => {
     let n = chordRoot + iv;
     if (idx === 0 && n > 66) n -= 12;
@@ -277,11 +306,112 @@ export function parseRomanChord(roman: string, key: MusicalKey): ParsedChord {
   voicingMidi.sort((a, b) => a - b);
 
   return {
-    symbol: trimmed,
+    symbol,
     bassMidi,
     voicingMidi,
     scaleIntervals: intervals,
   };
+}
+
+export function isAbsoluteChordSymbol(input: string): boolean {
+  const trimmed = input.trim();
+  return /^[A-G]([b#]?)(maj9|maj7|maj|m9|m7|m6|m|add9|dim7|dim|sus4|sus2|9|7|6)?$/i.test(
+    trimmed
+  ) && /^[A-G]/.test(trimmed);
+}
+
+export function parseRomanChord(roman: string, key: MusicalKey): ParsedChord {
+  const trimmed = roman.trim();
+  const keySemitone = KEY_TO_SEMITONE[key] ?? 0;
+
+  // 1. Check Roman numeral first (no overlap with A-G except I/V which are Roman numerals)
+  const romanMatch = /^([b#]?)(VII|VI|IV|V|III|II|I|vii|vi|iv|v|iii|ii|i)(.*)$/.exec(trimmed);
+  if (romanMatch) {
+    const [, accidental, numeral, suffixRaw] = romanMatch;
+    const info = ROMAN_TO_DEGREE[numeral];
+    const accOffset = accidental === 'b' ? -1 : accidental === '#' ? 1 : 0;
+    const semitone = MAJOR_SCALE_INTERVALS[info.index] + accOffset;
+    const intervals = computeChordIntervals(suffixRaw, info.isMinorDefault);
+    return buildParsedChordFromPitch(trimmed, keySemitone + semitone, intervals);
+  }
+
+  // 2. Check Absolute chord symbol (e.g. Cmaj7, Am7, Fmaj7, G6, Dm9, Fm6, E7, Bbadd9)
+  const absMatch = /^([A-G])([b#]?)(.*)$/.exec(trimmed);
+  if (absMatch) {
+    const [, letter, accidental, suffixRaw] = absMatch;
+    const baseSemitone = NOTE_LETTER_TO_SEMITONE[letter];
+    if (baseSemitone !== undefined) {
+      const accOffset = accidental === 'b' ? -1 : accidental === '#' ? 1 : 0;
+      const intervals = computeChordIntervals(suffixRaw, false);
+      return buildParsedChordFromPitch(trimmed, baseSemitone + accOffset, intervals);
+    }
+  }
+
+  // 3. Safe fallback to I in the active key
+  const root = 48 + keySemitone;
+  return {
+    symbol: trimmed || 'I',
+    bassMidi: root - 12,
+    voicingMidi: [root + 12, root + 16, root + 19, root + 23],
+    scaleIntervals: [0, 4, 7, 11],
+  };
+}
+
+export function formatChordFromParts(root: string, quality: string): string {
+  const q = quality === 'maj' ? '' : quality;
+  return `${root}${q}`;
+}
+
+export function splitChordParts(symbol: string): { root: MusicalKey; quality: ChordQuality } {
+  const trimmed = symbol.trim();
+  const absMatch = /^([A-G])([b#]?)(.*)$/.exec(trimmed);
+  if (absMatch) {
+    const [, letter, acc, suffix] = absMatch;
+    const base = NOTE_LETTER_TO_SEMITONE[letter] ?? 0;
+    const offset = acc === 'b' ? -1 : acc === '#' ? 1 : 0;
+    const root = SEMITONE_TO_FLAT_ROOT[((base + offset) % 12 + 12) % 12];
+    const qRaw = suffix.trim() || 'maj';
+    const quality = (CHORD_QUALITIES as readonly string[]).includes(qRaw)
+      ? (qRaw as ChordQuality)
+      : qRaw.toLowerCase().startsWith('m7')
+      ? 'm7'
+      : qRaw.toLowerCase().startsWith('m9')
+      ? 'm9'
+      : qRaw.toLowerCase().startsWith('m6')
+      ? 'm6'
+      : qRaw.toLowerCase().startsWith('maj7')
+      ? 'maj7'
+      : qRaw.toLowerCase().startsWith('add9')
+      ? 'add9'
+      : qRaw.toLowerCase().startsWith('sus4')
+      ? 'sus4'
+      : qRaw.toLowerCase().startsWith('m') && !qRaw.toLowerCase().startsWith('maj')
+      ? 'm'
+      : qRaw.includes('7')
+      ? '7'
+      : qRaw.includes('6')
+      ? '6'
+      : 'maj';
+    return { root, quality };
+  }
+  return { root: 'C', quality: 'maj7' };
+}
+
+export function parseChordProgressionText(raw: string): string[] {
+  const tokens = raw
+    .replace(/\|/g, ' ')
+    .replace(/,/g, ' ')
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+
+  return tokens.filter((token) => {
+    const isRoman = /^([b#]?)(VII|VI|IV|V|III|II|I|vii|vi|iv|v|iii|ii|i)([a-zA-Z0-9]*)$/.test(
+      token
+    );
+    const isAbs = isAbsoluteChordSymbol(token);
+    return isRoman || isAbs;
+  });
 }
 
 export function resolveBassMidi(

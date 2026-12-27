@@ -16,15 +16,39 @@ import {
   SynthStep,
   TimeSignature,
 } from './data/styleDna';
+import {
+  cloneSongSections,
+  createSectionFromSource,
+  createStarterSections,
+  getNextSectionTemplateName,
+  getSectionAtBar,
+  getTotalSongBars,
+  PlaybackMode,
+  reorderSections,
+  resizeSectionChords,
+  SongSection,
+} from './data/songSections';
 import type { GrooveFeelId } from './audio/humanizer';
-import { downloadMidiFile, downloadTrackMidiFile } from './midi/exporter';
+import {
+  downloadMidiFile,
+  downloadSongMidiFile,
+  downloadTrackMidiFile,
+  downloadTrackSongMidiFile,
+} from './midi/exporter';
 import {
   buildPatternSequence,
+  buildSongSequence,
   SequenceConfig,
+  SongBaseConfig,
   TrackId,
   TrackMixerState,
 } from './midi/patternEngine';
-import { AudioLoopMixerState, EngineMode, SoundEngine } from './audio/soundEngine';
+import {
+  AudioLoopMixerState,
+  computeTapTempoBpm,
+  EngineMode,
+  SoundEngine,
+} from './audio/soundEngine';
 import {
   clearSf2,
   getAllSf2Metadata,
@@ -48,18 +72,33 @@ import {
   saveStem,
   StemRecord,
 } from './storage/stemStore';
+import {
+  deleteProject,
+  exportProjectJson,
+  importProjectJson,
+  listProjects,
+  ProjectRecord,
+  saveProject,
+} from './storage/projectStore';
 import { TransportBar } from './components/TransportBar';
+import { SectionBar } from './components/SectionBar';
 import { TrackTimeline } from './components/TrackTimeline';
 import { FocusDrawer, FocusDrawerTab } from './components/FocusDrawer';
 import { StyleDnaDeck } from './components/StyleDnaDeck';
 import { DrumMatrix } from './components/DrumMatrix';
 import { MixerFxRack } from './components/MixerFxRack';
 import { StemLibraryPanel } from './components/StemLibraryPanel';
+import { ProjectDrawerPanel } from './components/ProjectDrawerPanel';
 
 const DEFAULT_PRESET = BUILT_IN_PRESETS[0]; // Mars Loner (6/8, 120 BPM, C Major)
+const MAX_HISTORY = 30;
 
-function cloneOverrides(pack: StyleDnaPack, sig: TimeSignature): DrumPattern {
-  return cloneDrumPattern(sig === '6/8' ? pack.drums68 : pack.drums44);
+interface HistorySnapshot {
+  sections: SongSection[];
+  activeSectionId: string;
+  grooveFeel: GrooveFeelId;
+  humanize: number;
+  swing: number;
 }
 
 export function App() {
@@ -76,6 +115,22 @@ export function App() {
   const [swing, setSwing] = useState<number>(DEFAULT_PRESET.swing);
   const [density, setDensity] = useState<number>(DEFAULT_PRESET.density);
 
+  // Song Sections / Arrangement Mode
+  const initialSectionsRef = useRef<SongSection[] | null>(null);
+  if (initialSectionsRef.current === null) {
+    initialSectionsRef.current = createStarterSections(DEFAULT_PRESET, DEFAULT_PRESET.defaultSig);
+  }
+  const [sections, setSections] = useState<SongSection[]>(() => initialSectionsRef.current!);
+  const [activeSectionId, setActiveSectionId] = useState<string>(
+    () => initialSectionsRef.current![1]?.id ?? initialSectionsRef.current![0].id
+  );
+  const [playbackMode, setPlaybackMode] = useState<PlaybackMode>('loop');
+  const [selectedChordBar, setSelectedChordBar] = useState<number | null>(null);
+
+  // Undo / Redo History Stack
+  const [undoStack, setUndoStack] = useState<HistorySnapshot[]>([]);
+  const [redoStack, setRedoStack] = useState<HistorySnapshot[]>([]);
+
   const [bassPatch, setBassPatch] = useState<BassPatchId>(
     DEFAULT_PRESET.defaultPatches?.bass ?? 'finger-bass'
   );
@@ -83,18 +138,11 @@ export function App() {
     DEFAULT_PRESET.defaultPatches?.keys ?? 'clean-guitar'
   );
 
-  // Per-track overrides (supports editing & mixing saved stems independently)
-  const [drumOverride68, setDrumOverride68] = useState<DrumPattern | null>(() =>
-    cloneOverrides(DEFAULT_PRESET, '6/8')
-  );
-  const [drumOverride44, setDrumOverride44] = useState<DrumPattern | null>(() =>
-    cloneOverrides(DEFAULT_PRESET, '4/4')
-  );
+  // Per-track overrides for bass/synth stems & DNA blends
   const [bassOverride68, setBassOverride68] = useState<BassStep[] | null>(null);
   const [bassOverride44, setBassOverride44] = useState<BassStep[] | null>(null);
   const [synthOverride68, setSynthOverride68] = useState<SynthStep[] | null>(null);
   const [synthOverride44, setSynthOverride44] = useState<SynthStep[] | null>(null);
-  const [chordsOverride, setChordsOverride] = useState<string[] | null>(null);
 
   // Mixer state
   const [mixer, setMixer] = useState<Record<TrackId, TrackMixerState>>({
@@ -105,11 +153,17 @@ export function App() {
 
   // Humanizer v2 & FX Rack
   const [grooveFeel, setGrooveFeel] = useState<GrooveFeelId>('laid-back-68');
-  const [autoFill, setAutoFill] = useState<boolean>(true);
   const [humanize, setHumanize] = useState<number>(35);
   const [reverb, setReverb] = useState<number>(28);
   const [chorus, setChorus] = useState<number>(22);
   const [tone, setTone] = useState<number>(76);
+
+  // Live-playing helpers: Count-In, Metronome, Tap Tempo
+  const [countInEnabled, setCountInEnabled] = useState<boolean>(false);
+  const [isCountingIn, setIsCountingIn] = useState<boolean>(false);
+  const [countInBeat, setCountInBeat] = useState<number>(1);
+  const [metronomeEnabled, setMetronomeEnabled] = useState<boolean>(false);
+  const tapTimestampsRef = useRef<number[]>([]);
 
   // Track view & Bottom Focus Drawer state
   const [selectedTrack, setSelectedTrack] = useState<TrackId>('drums');
@@ -122,7 +176,7 @@ export function App() {
   const [currentStep, setCurrentStep] = useState<number>(0);
   const [engineMode, setEngineMode] = useState<EngineMode>('SAMPLE');
 
-  // Per-track SF2 persistence & Audio Loop state
+  // Per-track SF2 persistence, Audio Loop, Stems & Projects state
   const [sf2MetaBySlot, setSf2MetaBySlot] = useState<Record<Sf2Slot, Sf2Metadata | null>>({
     master: null,
     drums: null,
@@ -143,6 +197,8 @@ export function App() {
   const audioLoopHydratedRef = useRef<boolean>(false);
   const [stems, setStems] = useState<StemRecord[]>([]);
   const [stemStatus, setStemStatus] = useState<string | null>(null);
+  const [projects, setProjects] = useState<ProjectRecord[]>([]);
+  const [projectStatus, setProjectStatus] = useState<string | null>(null);
   const [dnaStatus, setDnaStatus] = useState<{
     type: 'ok' | 'error';
     message: string;
@@ -150,12 +206,92 @@ export function App() {
 
   const engineRef = useRef<SoundEngine | null>(null);
   const stemTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const projectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sectionsRef = useRef<SongSection[]>(sections);
+  const playbackModeRef = useRef<PlaybackMode>(playbackMode);
+
+  useEffect(() => {
+    sectionsRef.current = sections;
+  }, [sections]);
+
+  useEffect(() => {
+    playbackModeRef.current = playbackMode;
+  }, [playbackMode]);
 
   const flashStemStatus = useCallback((msg: string) => {
     setStemStatus(msg);
     if (stemTimerRef.current) clearTimeout(stemTimerRef.current);
     stemTimerRef.current = setTimeout(() => setStemStatus(null), 2600);
   }, []);
+
+  const flashProjectStatus = useCallback((msg: string) => {
+    setProjectStatus(msg);
+    if (projectTimerRef.current) clearTimeout(projectTimerRef.current);
+    projectTimerRef.current = setTimeout(() => setProjectStatus(null), 2800);
+  }, []);
+
+  const activeSection = useMemo(
+    () => sections.find((s) => s.id === activeSectionId) ?? sections[0],
+    [sections, activeSectionId]
+  );
+
+  const pushHistory = useCallback(() => {
+    const snap: HistorySnapshot = {
+      sections: cloneSongSections(sections),
+      activeSectionId,
+      grooveFeel,
+      humanize,
+      swing,
+    };
+    setUndoStack((prev) => [...prev.slice(-(MAX_HISTORY - 1)), snap]);
+    setRedoStack([]);
+  }, [sections, activeSectionId, grooveFeel, humanize, swing]);
+
+  const handleUndo = useCallback(() => {
+    setUndoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const last = prev[prev.length - 1];
+      setRedoStack((r) => [
+        ...r.slice(-(MAX_HISTORY - 1)),
+        {
+          sections: cloneSongSections(sections),
+          activeSectionId,
+          grooveFeel,
+          humanize,
+          swing,
+        },
+      ]);
+      setSections(cloneSongSections(last.sections));
+      setActiveSectionId(last.activeSectionId);
+      setGrooveFeel(last.grooveFeel);
+      setHumanize(last.humanize);
+      setSwing(last.swing);
+      return prev.slice(0, -1);
+    });
+  }, [sections, activeSectionId, grooveFeel, humanize, swing]);
+
+  const handleRedo = useCallback(() => {
+    setRedoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const next = prev[prev.length - 1];
+      setUndoStack((u) => [
+        ...u.slice(-(MAX_HISTORY - 1)),
+        {
+          sections: cloneSongSections(sections),
+          activeSectionId,
+          grooveFeel,
+          humanize,
+          swing,
+        },
+      ]);
+      setSections(cloneSongSections(next.sections));
+      setActiveSectionId(next.activeSectionId);
+      setGrooveFeel(next.grooveFeel);
+      setHumanize(next.humanize);
+      setSwing(next.swing);
+      return prev.slice(0, -1);
+    });
+  }, [sections, activeSectionId, grooveFeel, humanize, swing]);
 
   const activePreset = useMemo(
     () => presets.find((p) => p.id === activePresetId) ?? presets[0],
@@ -174,13 +310,12 @@ export function App() {
 
   const expectedLen = getStepsPerBar(timeSig);
 
-  const activeDrums = useMemo(() => {
-    const override = timeSig === '6/8' ? drumOverride68 : drumOverride44;
-    if (override && override.kick.length === expectedLen) {
-      return override;
+  const activeDrums: DrumPattern = useMemo(() => {
+    if (activeSection && activeSection.drumPattern.kick.length === expectedLen) {
+      return activeSection.drumPattern;
     }
     return blended.drums;
-  }, [timeSig, drumOverride68, drumOverride44, expectedLen, blended.drums]);
+  }, [activeSection, expectedLen, blended.drums]);
 
   const activeBass = useMemo(() => {
     const override = timeSig === '6/8' ? bassOverride68 : bassOverride44;
@@ -199,21 +334,30 @@ export function App() {
   }, [timeSig, synthOverride68, synthOverride44, expectedLen, blended.synth]);
 
   const activeChords = useMemo(
-    () => (chordsOverride && chordsOverride.length > 0 ? chordsOverride : blended.chords),
-    [chordsOverride, blended.chords]
+    () => (activeSection && activeSection.chords.length > 0 ? activeSection.chords : blended.chords),
+    [activeSection, blended.chords]
   );
 
-  const sequenceConfig: SequenceConfig = useMemo(
+  const autoFill = activeSection?.autoFill ?? true;
+
+  const updateActiveSection = useCallback(
+    (updater: (sec: SongSection) => SongSection, recordHistory = true) => {
+      if (recordHistory) pushHistory();
+      setSections((prev) =>
+        prev.map((s) => (s.id === activeSectionId ? updater(s) : s))
+      );
+    },
+    [activeSectionId, pushHistory]
+  );
+
+  const songBaseConfig: SongBaseConfig = useMemo(
     () => ({
       timeSig,
       bpm,
       halfTime,
       key: musicalKey,
-      bars,
       swing,
       humanize,
-      chords: activeChords,
-      drums: activeDrums,
       bass: activeBass,
       synth: activeSynth,
       bassPatch,
@@ -223,7 +367,6 @@ export function App() {
       velocityProfile: activePreset.velocityProfile,
       mixer,
       grooveFeel,
-      autoFill,
       smoothVoiceLeading: true,
     }),
     [
@@ -231,11 +374,8 @@ export function App() {
       bpm,
       halfTime,
       musicalKey,
-      bars,
       swing,
       humanize,
-      activeChords,
-      activeDrums,
       activeBass,
       activeSynth,
       bassPatch,
@@ -244,17 +384,41 @@ export function App() {
       activePreset.velocityProfile,
       mixer,
       grooveFeel,
-      autoFill,
     ]
   );
 
-  // Single source of truth preview sequence (unmuted visual preview for timeline regions)
-  const timelineSequence = useMemo(
-    () => buildPatternSequence({ ...sequenceConfig, mixer: undefined }),
-    [sequenceConfig]
+  const sequenceConfig: SequenceConfig = useMemo(
+    () => ({
+      ...songBaseConfig,
+      bars: playbackMode === 'loop' ? (activeSection?.bars ?? bars) : bars,
+      chords: activeChords,
+      drums: activeDrums,
+      autoFill,
+    }),
+    [songBaseConfig, playbackMode, activeSection?.bars, bars, activeChords, activeDrums, autoFill]
   );
 
-  // Initialize SoundEngine & hydrate persisted SF2 slots, Audio Loop, and Stems from IndexedDB
+  const songSequence = useMemo(
+    () => buildSongSequence(sections, songBaseConfig),
+    [sections, songBaseConfig]
+  );
+
+  const totalSongBars = useMemo(() => getTotalSongBars(sections), [sections]);
+
+  // Single source of truth preview sequence (unmuted visual preview for timeline regions)
+  const timelineSequence = useMemo(
+    () =>
+      buildPatternSequence({
+        ...sequenceConfig,
+        bars: activeSection?.bars ?? bars,
+        mixer: undefined,
+      }),
+    [sequenceConfig, activeSection?.bars, bars]
+  );
+
+  const displayedBars = (activeSection?.bars ?? 4) as 4 | 8 | 16;
+
+  // Initialize SoundEngine & hydrate persisted IndexedDB stores
   useEffect(() => {
     const engine = new SoundEngine();
     engineRef.current = engine;
@@ -262,7 +426,17 @@ export function App() {
 
     const offMode = engine.onModeChange((mode) => setEngineMode(mode));
     const offStep = engine.onStepChange((bar, step) => {
-      setCurrentBar(bar);
+      if (playbackModeRef.current === 'song') {
+        const hit = getSectionAtBar(sectionsRef.current, bar);
+        if (hit) {
+          setActiveSectionId(hit.section.id);
+          setCurrentBar(hit.localBar);
+        } else {
+          setCurrentBar(bar);
+        }
+      } else {
+        setCurrentBar(bar);
+      }
       setCurrentStep(step);
     });
 
@@ -277,9 +451,7 @@ export function App() {
         }
         setSf2StatusBySlot(statuses);
       })
-      .catch(() => {
-        // Ignore storage errors in restricted environments
-      });
+      .catch(() => {});
 
     getAudioLoopMetadata()
       .then((meta) => {
@@ -287,21 +459,24 @@ export function App() {
         setAudioLoopMeta(meta);
         setAudioLoopMixer((prev) => ({ ...prev, sourceBpm: meta.sourceBpm }));
       })
-      .catch(() => {
-        // Ignore storage errors
-      });
+      .catch(() => {});
 
     listStems()
       .then((rows) => {
         if (!cancelled) setStems(rows);
       })
-      .catch(() => {
-        // Ignore storage errors
-      });
+      .catch(() => {});
+
+    listProjects()
+      .then((rows) => {
+        if (!cancelled) setProjects(rows);
+      })
+      .catch(() => {});
 
     return () => {
       cancelled = true;
       if (stemTimerRef.current) clearTimeout(stemTimerRef.current);
+      if (projectTimerRef.current) clearTimeout(projectTimerRef.current);
       offMode();
       offStep();
       engine.stop();
@@ -310,8 +485,14 @@ export function App() {
 
   // Push live updates into SoundEngine
   useEffect(() => {
-    engineRef.current?.setSequenceConfig(sequenceConfig);
-  }, [sequenceConfig]);
+    const engine = engineRef.current;
+    if (!engine) return;
+    if (playbackMode === 'song') {
+      engine.setSongSequence(songSequence, totalSongBars, timeSig, bpm, halfTime);
+    } else {
+      engine.setSequenceConfig(sequenceConfig);
+    }
+  }, [playbackMode, songSequence, totalSongBars, timeSig, bpm, halfTime, sequenceConfig]);
 
   useEffect(() => {
     engineRef.current?.setEffects({ reverb, chorus, tone });
@@ -329,11 +510,16 @@ export function App() {
     engineRef.current?.setPatches(bassPatch, keysPatch);
   }, [bassPatch, keysPatch]);
 
+  useEffect(() => {
+    engineRef.current?.setMetronomeEnabled(metronomeEnabled);
+  }, [metronomeEnabled]);
+
   const handleTogglePlay = useCallback(async () => {
     const engine = engineRef.current;
     if (!engine) return;
-    if (isPlaying) {
+    if (isPlaying || isCountingIn) {
       engine.stop();
+      setIsCountingIn(false);
       setIsPlaying(false);
       setCurrentStep(0);
       setCurrentBar(0);
@@ -380,13 +566,42 @@ export function App() {
           }
         }
       }
-      engine.setSequenceConfig(sequenceConfig);
+
+      if (countInEnabled) {
+        setIsCountingIn(true);
+        setCountInBeat(1);
+        const completed = await engine.playCountIn(timeSig, bpm, halfTime, (beat) => {
+          setCountInBeat(beat);
+        });
+        setIsCountingIn(false);
+        if (!completed) return;
+      }
+
+      if (playbackMode === 'song') {
+        engine.setSongSequence(songSequence, totalSongBars, timeSig, bpm, halfTime);
+      } else {
+        engine.setSequenceConfig(sequenceConfig);
+      }
       await engine.play();
       setIsPlaying(true);
     } catch {
+      setIsCountingIn(false);
       setIsPlaying(false);
     }
-  }, [isPlaying, sequenceConfig, sf2MetaBySlot, audioLoopMeta]);
+  }, [
+    isPlaying,
+    isCountingIn,
+    countInEnabled,
+    timeSig,
+    bpm,
+    halfTime,
+    playbackMode,
+    songSequence,
+    totalSongBars,
+    sequenceConfig,
+    sf2MetaBySlot,
+    audioLoopMeta,
+  ]);
 
   const handleRewind = useCallback(() => {
     engineRef.current?.rewind();
@@ -394,10 +609,25 @@ export function App() {
     setCurrentStep(0);
   }, []);
 
+  const handleTapTempo = useCallback(() => {
+    const res = computeTapTempoBpm(tapTimestampsRef.current, performance.now());
+    tapTimestampsRef.current = res.taps;
+    if (res.bpm !== null) {
+      setBpm(res.bpm);
+    }
+  }, []);
+
   const handleSelectTrack = useCallback((track: TrackId) => {
     setSelectedTrack(track);
     setDrawerCollapsed(false);
     setActiveDrawerTab(track === 'drums' ? 'drums' : 'dna');
+  }, []);
+
+  const handleEditChordBar = useCallback((barIndex: number) => {
+    setSelectedTrack('keys');
+    setSelectedChordBar(barIndex);
+    setDrawerCollapsed(false);
+    setActiveDrawerTab('dna');
   }, []);
 
   const handleOpenDrawerTab = useCallback((tab: FocusDrawerTab) => {
@@ -409,6 +639,7 @@ export function App() {
     (id: string) => {
       const next = presets.find((p) => p.id === id);
       if (!next) return;
+      pushHistory();
       setActivePresetId(next.id);
       setBlendPct(0);
       setTimeSig(next.defaultSig);
@@ -416,13 +647,13 @@ export function App() {
       setMusicalKey(next.key);
       setSwing(next.swing);
       setDensity(next.density);
-      setDrumOverride68(cloneDrumPattern(next.drums68));
-      setDrumOverride44(cloneDrumPattern(next.drums44));
+      const starter = createStarterSections(next, next.defaultSig);
+      setSections(starter);
+      setActiveSectionId(starter[1]?.id ?? starter[0].id);
       setBassOverride68(null);
       setBassOverride44(null);
       setSynthOverride68(null);
       setSynthOverride44(null);
-      setChordsOverride(null);
       if (next.defaultPatches) {
         setBassPatch(next.defaultPatches.bass);
         setKeysPatch(next.defaultPatches.keys);
@@ -430,45 +661,90 @@ export function App() {
       setCurrentBar(0);
       setCurrentStep(0);
     },
-    [presets]
+    [presets, pushHistory]
   );
 
-  const handleChangeTimeSig = useCallback((sig: TimeSignature) => {
-    setTimeSig(sig);
-    setCurrentStep(0);
-  }, []);
+  const handleChangeTimeSig = useCallback(
+    (sig: TimeSignature) => {
+      if (sig === timeSig) return;
+      pushHistory();
+      setTimeSig(sig);
+      const targetDrums = sig === '6/8' ? activePreset.drums68 : activePreset.drums44;
+      setSections((prev) =>
+        prev.map((s) => ({
+          ...s,
+          drumPattern: cloneDrumPattern(targetDrums),
+        }))
+      );
+      setCurrentStep(0);
+    },
+    [timeSig, activePreset, pushHistory]
+  );
 
-  const handleChangeBlendPct = useCallback((val: number) => {
-    setBlendPct(val);
-    setDrumOverride68(null);
-    setDrumOverride44(null);
-    setBassOverride68(null);
-    setBassOverride44(null);
-    setSynthOverride68(null);
-    setSynthOverride44(null);
-    setChordsOverride(null);
-  }, []);
+  const handleChangeBlendPct = useCallback(
+    (val: number) => {
+      setBlendPct(val);
+      const nextBlended = blendStyleDna(activePreset, blendPreset, val, timeSig, density);
+      setSections((prev) =>
+        prev.map((s) =>
+          s.id === activeSectionId
+            ? {
+                ...s,
+                drumPattern: cloneDrumPattern(nextBlended.drums),
+                chords: resizeSectionChords(nextBlended.chords, s.bars),
+              }
+            : s
+        )
+      );
+      setBassOverride68(null);
+      setBassOverride44(null);
+      setSynthOverride68(null);
+      setSynthOverride44(null);
+    },
+    [activePreset, blendPreset, timeSig, density, activeSectionId]
+  );
 
-  const handleSelectBlendPreset = useCallback((id: string) => {
-    setBlendPresetId(id);
-    setDrumOverride68(null);
-    setDrumOverride44(null);
-    setBassOverride68(null);
-    setBassOverride44(null);
-    setSynthOverride68(null);
-    setSynthOverride44(null);
-    setChordsOverride(null);
-  }, []);
+  const handleSelectBlendPreset = useCallback(
+    (id: string) => {
+      setBlendPresetId(id);
+      const target = presets.find((p) => p.id === id) ?? presets[0];
+      const nextBlended = blendStyleDna(activePreset, target, blendPct, timeSig, density);
+      setSections((prev) =>
+        prev.map((s) =>
+          s.id === activeSectionId
+            ? {
+                ...s,
+                drumPattern: cloneDrumPattern(nextBlended.drums),
+              }
+            : s
+        )
+      );
+      setBassOverride68(null);
+      setBassOverride44(null);
+      setSynthOverride68(null);
+      setSynthOverride44(null);
+    },
+    [presets, activePreset, blendPct, timeSig, density, activeSectionId]
+  );
 
-  const handleChangeDensity = useCallback((val: number) => {
-    setDensity(val);
-    setDrumOverride68(null);
-    setDrumOverride44(null);
-    setBassOverride68(null);
-    setBassOverride44(null);
-    setSynthOverride68(null);
-    setSynthOverride44(null);
-  }, []);
+  const handleChangeDensity = useCallback(
+    (val: number) => {
+      setDensity(val);
+      const nextBlended = blendStyleDna(activePreset, blendPreset, blendPct, timeSig, val);
+      setSections((prev) =>
+        prev.map((s) =>
+          s.id === activeSectionId
+            ? { ...s, density: val, drumPattern: cloneDrumPattern(nextBlended.drums) }
+            : s
+        )
+      );
+      setBassOverride68(null);
+      setBassOverride44(null);
+      setSynthOverride68(null);
+      setSynthOverride44(null);
+    },
+    [activePreset, blendPreset, blendPct, timeSig, activeSectionId]
+  );
 
   const handleTogglePad = useCallback(
     (lane: DrumLane, stepIndex: number) => {
@@ -476,16 +752,134 @@ export function App() {
       const val = current[lane][stepIndex] ?? 0;
       const nextVal = val === 0 ? 84 : val < 95 ? 116 : 0;
       current[lane][stepIndex] = nextVal;
-      if (timeSig === '6/8') {
-        setDrumOverride68(current);
-      } else {
-        setDrumOverride44(current);
-      }
+      updateActiveSection((sec) => ({ ...sec, drumPattern: current }));
       if (nextVal > 0) {
         engineRef.current?.previewDrumHit(lane, nextVal).catch(() => {});
       }
     },
-    [activeDrums, timeSig]
+    [activeDrums, updateActiveSection]
+  );
+
+  const handleUpdateChord = useCallback(
+    (barIndex: number, chord: string) => {
+      updateActiveSection((sec) => {
+        const nextChords = resizeSectionChords(sec.chords, sec.bars);
+        nextChords[barIndex] = chord;
+        return { ...sec, chords: nextChords };
+      });
+    },
+    [updateActiveSection]
+  );
+
+  const handleApplyChordList = useCallback(
+    (chords: string[]) => {
+      updateActiveSection((sec) => {
+        const targetBars: 4 | 8 = chords.length > 4 ? 8 : sec.bars;
+        return {
+          ...sec,
+          bars: targetBars,
+          chords: resizeSectionChords(chords, targetBars),
+        };
+      });
+    },
+    [updateActiveSection]
+  );
+
+  // Song Section handlers
+  const handleAddSection = useCallback(() => {
+    pushHistory();
+    const name = getNextSectionTemplateName(sections);
+    const created = createSectionFromSource(name, activeSection, activeSection.bars);
+    setSections((prev) => [...prev, created]);
+    setActiveSectionId(created.id);
+    setCurrentBar(0);
+  }, [sections, activeSection, pushHistory]);
+
+  const handleDuplicateSection = useCallback(
+    (id: string) => {
+      const src = sections.find((s) => s.id === id);
+      if (!src) return;
+      pushHistory();
+      const idx = sections.findIndex((s) => s.id === id);
+      const copy = createSectionFromSource(`${src.name} 2`, src, src.bars);
+      setSections((prev) => {
+        const next = [...prev];
+        next.splice(idx + 1, 0, copy);
+        return next;
+      });
+      setActiveSectionId(copy.id);
+    },
+    [sections, pushHistory]
+  );
+
+  const handleReorderSection = useCallback(
+    (id: string, direction: -1 | 1) => {
+      const idx = sections.findIndex((s) => s.id === id);
+      if (idx < 0) return;
+      const reordered = reorderSections(sections, idx, direction);
+      if (reordered === sections) return;
+      pushHistory();
+      setSections(reordered);
+    },
+    [sections, pushHistory]
+  );
+
+  const handleDeleteSection = useCallback(
+    (id: string) => {
+      if (sections.length <= 1) return;
+      pushHistory();
+      const idx = sections.findIndex((s) => s.id === id);
+      const next = sections.filter((s) => s.id !== id);
+      setSections(next);
+      if (activeSectionId === id) {
+        const fallback = next[Math.max(0, idx - 1)] ?? next[0];
+        setActiveSectionId(fallback.id);
+        setCurrentBar(0);
+      }
+    },
+    [sections, activeSectionId, pushHistory]
+  );
+
+  const handleToggleSectionBars = useCallback(
+    (id: string) => {
+      pushHistory();
+      setSections((prev) =>
+        prev.map((s) => {
+          if (s.id !== id) return s;
+          const nextBars: 4 | 8 = s.bars === 4 ? 8 : 4;
+          return {
+            ...s,
+            bars: nextBars,
+            chords: resizeSectionChords(s.chords, nextBars),
+          };
+        })
+      );
+      setCurrentBar(0);
+    },
+    [pushHistory]
+  );
+
+  const handleChangeBars = useCallback(
+    (nextBars: 4 | 8 | 16) => {
+      setBars(nextBars);
+      if (nextBars === 4 || nextBars === 8) {
+        updateActiveSection((sec) => ({
+          ...sec,
+          bars: nextBars,
+          chords: resizeSectionChords(sec.chords, nextBars),
+        }));
+      }
+      setCurrentBar(0);
+    },
+    [updateActiveSection]
+  );
+
+  const handleChangeGrooveFeel = useCallback(
+    (feel: GrooveFeelId) => {
+      pushHistory();
+      setGrooveFeel(feel);
+    },
+    [pushHistory]
   );
 
   const handleChangeTrackMixer = useCallback(
@@ -583,6 +977,7 @@ export function App() {
 
   const handleLoadStem = useCallback(
     (stem: StemRecord) => {
+      pushHistory();
       setTimeSig(stem.timeSig);
       setGrooveFeel(stem.payload.grooveFeel);
       setHumanize(stem.payload.humanize);
@@ -590,9 +985,13 @@ export function App() {
 
       if (stem.track === 'drums') {
         const cloned = cloneDrumPattern(stem.payload.pattern);
-        if (stem.timeSig === '6/8') setDrumOverride68(cloned);
-        else setDrumOverride44(cloned);
-        setAutoFill(stem.payload.autoFill);
+        setSections((prev) =>
+          prev.map((s) =>
+            s.id === activeSectionId
+              ? { ...s, drumPattern: cloned, autoFill: stem.payload.autoFill }
+              : s
+          )
+        );
         setSelectedTrack('drums');
       } else if (stem.track === 'bass') {
         const cloned = stem.payload.steps.map((s) => ({ ...s }));
@@ -604,13 +1003,19 @@ export function App() {
         const cloned = stem.payload.steps.map((s) => ({ ...s }));
         if (stem.timeSig === '6/8') setSynthOverride68(cloned);
         else setSynthOverride44(cloned);
-        setChordsOverride([...stem.payload.chords]);
+        setSections((prev) =>
+          prev.map((s) =>
+            s.id === activeSectionId
+              ? { ...s, chords: resizeSectionChords(stem.payload.chords, s.bars) }
+              : s
+          )
+        );
         setKeysPatch(stem.payload.patch);
         setSelectedTrack('keys');
       }
       flashStemStatus(`Mixed "${stem.name}"`);
     },
-    [flashStemStatus]
+    [pushHistory, activeSectionId, flashStemStatus]
   );
 
   const handleDeleteStem = useCallback(
@@ -625,6 +1030,125 @@ export function App() {
       }
     },
     [flashStemStatus]
+  );
+
+  // Project Save/Load/Delete/JSON Backup handlers
+  const handleSaveProject = useCallback(
+    async (name: string) => {
+      try {
+        await saveProject({
+          name,
+          timeSig,
+          bpm,
+          halfTime,
+          key: musicalKey,
+          grooveFeel,
+          humanize,
+          swing,
+          sections,
+          mixer,
+          patches: { bass: bassPatch, keys: keysPatch },
+          playbackMode,
+        });
+        const rows = await listProjects();
+        setProjects(rows);
+        flashProjectStatus(`Saved "${name}"`);
+      } catch {
+        flashProjectStatus('Failed to save project');
+      }
+    },
+    [
+      timeSig,
+      bpm,
+      halfTime,
+      musicalKey,
+      grooveFeel,
+      humanize,
+      swing,
+      sections,
+      mixer,
+      bassPatch,
+      keysPatch,
+      playbackMode,
+      flashProjectStatus,
+    ]
+  );
+
+  const handleLoadProject = useCallback(
+    (proj: ProjectRecord) => {
+      pushHistory();
+      setTimeSig(proj.timeSig);
+      setBpm(proj.bpm);
+      setHalfTime(proj.halfTime);
+      setMusicalKey(proj.key);
+      setGrooveFeel(proj.grooveFeel);
+      setHumanize(proj.humanize);
+      setSwing(proj.swing);
+      const cloned = cloneSongSections(proj.sections);
+      setSections(cloned);
+      setActiveSectionId(cloned[0]?.id ?? activeSectionId);
+      setMixer(proj.mixer);
+      setBassPatch(proj.patches.bass);
+      setKeysPatch(proj.patches.keys);
+      setPlaybackMode(proj.playbackMode);
+      setCurrentBar(0);
+      setCurrentStep(0);
+      flashProjectStatus(`Loaded "${proj.name}"`);
+    },
+    [pushHistory, activeSectionId, flashProjectStatus]
+  );
+
+  const handleDeleteProject = useCallback(
+    async (id: string) => {
+      try {
+        await deleteProject(id);
+        const rows = await listProjects();
+        setProjects(rows);
+        flashProjectStatus('Deleted project');
+      } catch {
+        flashProjectStatus('Failed to delete project');
+      }
+    },
+    [flashProjectStatus]
+  );
+
+  const handleExportProjectJson = useCallback(
+    (proj: ProjectRecord) => {
+      const json = exportProjectJson(proj);
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const slug = proj.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 32) || 'project';
+      a.download = `${slug}-project.json`;
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      flashProjectStatus(`Exported ${slug}-project.json`);
+    },
+    [flashProjectStatus]
+  );
+
+  const handleImportProjectJson = useCallback(
+    async (file: File) => {
+      try {
+        const raw = await file.text();
+        const result = importProjectJson(raw);
+        if (!result.ok) {
+          flashProjectStatus(`Import error: ${result.error}`);
+          return;
+        }
+        await saveProject(result.project);
+        const rows = await listProjects();
+        setProjects(rows);
+        handleLoadProject(result.project);
+      } catch {
+        flashProjectStatus('Failed to import project JSON');
+      }
+    },
+    [flashProjectStatus, handleLoadProject]
   );
 
   const handleLoadSf2File = useCallback(async (file: File, slot: Sf2Slot) => {
@@ -721,57 +1245,69 @@ export function App() {
   );
 
   const handleExportMidi = useCallback(() => {
-    downloadMidiFile(sequenceConfig);
-  }, [sequenceConfig]);
+    if (playbackMode === 'song') {
+      downloadSongMidiFile(sections, songBaseConfig);
+    } else {
+      downloadMidiFile(sequenceConfig);
+    }
+  }, [playbackMode, sections, songBaseConfig, sequenceConfig]);
 
   const handleExportTrackMidi = useCallback(
     (track: TrackId) => {
-      downloadTrackMidiFile(sequenceConfig, track);
+      if (playbackMode === 'song') {
+        downloadTrackSongMidiFile(sections, songBaseConfig, track);
+      } else {
+        downloadTrackMidiFile(sequenceConfig, track);
+      }
     },
-    [sequenceConfig]
+    [playbackMode, sections, songBaseConfig, sequenceConfig]
   );
 
-  const handleImportDna = useCallback(async (file: File) => {
-    try {
-      const raw = await file.text();
-      const result = importStyleDnaJson(raw);
-      if (!result.ok) {
-        setDnaStatus({
-          type: 'error',
-          message: `Invalid DNA: ${result.errors[0]}`,
+  const handleImportDna = useCallback(
+    async (file: File) => {
+      try {
+        const raw = await file.text();
+        const result = importStyleDnaJson(raw);
+        if (!result.ok) {
+          setDnaStatus({
+            type: 'error',
+            message: `Invalid DNA: ${result.errors[0]}`,
+          });
+          return;
+        }
+        const imported = result.pack;
+        pushHistory();
+        setPresets((prev) => {
+          const exists = prev.some((p) => p.id === imported.id);
+          return exists
+            ? prev.map((p) => (p.id === imported.id ? imported : p))
+            : [...prev, imported];
         });
-        return;
+        setActivePresetId(imported.id);
+        setBlendPct(0);
+        setTimeSig(imported.defaultSig);
+        setBpm(imported.bpm);
+        setMusicalKey(imported.key);
+        setSwing(imported.swing);
+        setDensity(imported.density);
+        const starter = createStarterSections(imported, imported.defaultSig);
+        setSections(starter);
+        setActiveSectionId(starter[1]?.id ?? starter[0].id);
+        setBassOverride68(null);
+        setBassOverride44(null);
+        setSynthOverride68(null);
+        setSynthOverride44(null);
+        if (imported.defaultPatches) {
+          setBassPatch(imported.defaultPatches.bass);
+          setKeysPatch(imported.defaultPatches.keys);
+        }
+        setDnaStatus({ type: 'ok', message: `Loaded ${imported.name}` });
+      } catch {
+        setDnaStatus({ type: 'error', message: 'Failed to read JSON file' });
       }
-      const imported = result.pack;
-      setPresets((prev) => {
-        const exists = prev.some((p) => p.id === imported.id);
-        return exists
-          ? prev.map((p) => (p.id === imported.id ? imported : p))
-          : [...prev, imported];
-      });
-      setActivePresetId(imported.id);
-      setBlendPct(0);
-      setTimeSig(imported.defaultSig);
-      setBpm(imported.bpm);
-      setMusicalKey(imported.key);
-      setSwing(imported.swing);
-      setDensity(imported.density);
-      setDrumOverride68(cloneDrumPattern(imported.drums68));
-      setDrumOverride44(cloneDrumPattern(imported.drums44));
-      setBassOverride68(null);
-      setBassOverride44(null);
-      setSynthOverride68(null);
-      setSynthOverride44(null);
-      setChordsOverride(null);
-      if (imported.defaultPatches) {
-        setBassPatch(imported.defaultPatches.bass);
-        setKeysPatch(imported.defaultPatches.keys);
-      }
-      setDnaStatus({ type: 'ok', message: `Loaded ${imported.name}` });
-    } catch {
-      setDnaStatus({ type: 'error', message: 'Failed to read JSON file' });
-    }
-  }, []);
+    },
+    [pushHistory]
+  );
 
   const handleExportDna = useCallback(() => {
     const packToExport: StyleDnaPack = {
@@ -782,8 +1318,8 @@ export function App() {
       swing,
       density,
       chords: activeChords,
-      drums68: drumOverride68 ?? activePreset.drums68,
-      drums44: drumOverride44 ?? activePreset.drums44,
+      drums68: timeSig === '6/8' ? activeDrums : activePreset.drums68,
+      drums44: timeSig === '4/4' ? activeDrums : activePreset.drums44,
       bass68: bassOverride68 ?? activePreset.bass68,
       bass44: bassOverride44 ?? activePreset.bass44,
       synth68: synthOverride68 ?? activePreset.synth68,
@@ -810,8 +1346,7 @@ export function App() {
     swing,
     density,
     activeChords,
-    drumOverride68,
-    drumOverride44,
+    activeDrums,
     bassOverride68,
     bassOverride44,
     synthOverride68,
@@ -821,13 +1356,24 @@ export function App() {
   ]);
 
   const handleToggleAutoFill = useCallback(() => {
-    setAutoFill((prev) => !prev);
-  }, []);
+    updateActiveSection((sec) => ({ ...sec, autoFill: !sec.autoFill }));
+  }, [updateActiveSection]);
 
   return (
     <div className="min-h-screen overflow-x-hidden bg-[#111214] text-[#F8FAFC]">
       <TransportBar
         isPlaying={isPlaying}
+        isCountingIn={isCountingIn}
+        countInBeat={countInBeat}
+        countInEnabled={countInEnabled}
+        onToggleCountIn={() => setCountInEnabled((prev) => !prev)}
+        metronomeEnabled={metronomeEnabled}
+        onToggleMetronome={() => setMetronomeEnabled((prev) => !prev)}
+        onTapTempo={handleTapTempo}
+        canUndo={undoStack.length > 0}
+        canRedo={redoStack.length > 0}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
         onTogglePlay={handleTogglePlay}
         onRewind={handleRewind}
         timeSig={timeSig}
@@ -839,7 +1385,7 @@ export function App() {
         musicalKey={musicalKey}
         onChangeKey={setMusicalKey}
         bars={bars}
-        onChangeBars={setBars}
+        onChangeBars={handleChangeBars}
         engineMode={engineMode}
         onExportMidi={handleExportMidi}
         onOpenDna={() => handleOpenDrawerTab('dna')}
@@ -849,9 +1395,28 @@ export function App() {
       />
 
       <main className="mx-auto flex w-full max-w-[1440px] flex-col gap-3 px-3 py-3 pb-8 sm:px-4">
+        <SectionBar
+          sections={sections}
+          activeSectionId={activeSectionId}
+          playbackMode={playbackMode}
+          isPlaying={isPlaying}
+          onSelectSection={(id) => {
+            setActiveSectionId(id);
+            setCurrentBar(0);
+          }}
+          onTogglePlaybackMode={() =>
+            setPlaybackMode((prev) => (prev === 'loop' ? 'song' : 'loop'))
+          }
+          onAddSection={handleAddSection}
+          onDuplicateSection={handleDuplicateSection}
+          onReorderSection={handleReorderSection}
+          onDeleteSection={handleDeleteSection}
+          onToggleSectionBars={handleToggleSectionBars}
+        />
+
         <TrackTimeline
           timeSig={timeSig}
-          bars={bars}
+          bars={displayedBars}
           chords={activeChords}
           sequence={timelineSequence}
           mixer={mixer}
@@ -868,6 +1433,7 @@ export function App() {
           audioLoopMixer={audioLoopMixer}
           audioLoopLoading={audioLoopLoading}
           onSelectTrack={handleSelectTrack}
+          onEditChordBar={handleEditChordBar}
           onChangeTrackMixer={handleChangeTrackMixer}
           onChangeBassPatch={setBassPatch}
           onChangeKeysPatch={setKeysPatch}
@@ -882,6 +1448,7 @@ export function App() {
           activeTab={activeDrawerTab}
           collapsed={drawerCollapsed}
           stemCount={stems.length}
+          projectCount={projects.length}
           onChangeTab={handleOpenDrawerTab}
           onToggleCollapsed={() => setDrawerCollapsed((prev) => !prev)}
           drumsPanel={
@@ -904,7 +1471,12 @@ export function App() {
               swing={swing}
               density={density}
               chords={activeChords}
+              sectionBars={activeSection?.bars ?? 4}
               currentBar={currentBar}
+              selectedChordBar={selectedChordBar}
+              onSelectChordBar={setSelectedChordBar}
+              onUpdateChord={handleUpdateChord}
+              onApplyChordList={handleApplyChordList}
               onSelectPreset={handleSelectPreset}
               onSelectBlendPreset={handleSelectBlendPreset}
               onChangeBlendPct={handleChangeBlendPct}
@@ -924,10 +1496,21 @@ export function App() {
               onDeleteStem={handleDeleteStem}
             />
           }
+          projectsPanel={
+            <ProjectDrawerPanel
+              projects={projects}
+              projectStatus={projectStatus}
+              onSaveProject={handleSaveProject}
+              onLoadProject={handleLoadProject}
+              onDeleteProject={handleDeleteProject}
+              onExportProjectJson={handleExportProjectJson}
+              onImportProjectJson={handleImportProjectJson}
+            />
+          }
           fxPanel={
             <MixerFxRack
               grooveFeel={grooveFeel}
-              onChangeGrooveFeel={setGrooveFeel}
+              onChangeGrooveFeel={handleChangeGrooveFeel}
               autoFill={autoFill}
               onToggleAutoFill={handleToggleAutoFill}
               humanize={humanize}

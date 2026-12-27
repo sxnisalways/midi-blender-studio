@@ -250,7 +250,14 @@ async function runAudit() {
           const sels = [
             '[data-testid="play-toggle-btn"]',
             '[data-testid="rewind-btn"]',
+            '[data-testid="undo-btn"]',
+            '[data-testid="redo-btn"]',
+            '[data-testid="tap-tempo-btn"]',
             '[data-testid="half-time-toggle"]',
+            '[data-testid="count-in-toggle"]',
+            '[data-testid="metronome-toggle"]',
+            '[data-testid="playback-mode-toggle"]',
+            '[data-testid="add-section-btn"]',
             '[data-testid="export-mid-btn"]',
             '[data-testid="export-drums-mid-btn"]',
             '[data-testid="export-bass-mid-btn"]',
@@ -260,6 +267,7 @@ async function runAudit() {
             '[data-testid="drawer-tab-drums"]',
             '[data-testid="drawer-tab-dna"]',
             '[data-testid="drawer-tab-stems"]',
+            '[data-testid="drawer-tab-projects"]',
             '[data-testid="drawer-tab-fx"]',
           ];
           return sels.map((sel) => {
@@ -293,12 +301,79 @@ async function runAudit() {
         failures.push(`${vp.name} play toggle failed: ${initialLabel} -> ${playingLabel} -> ${stoppedLabel}`);
       }
 
-      // 4. Drawer Tab: Chords & DNA
+      // 4. Drawer Tab: Chords & DNA (+ Editable Chord Quick Paste & Undo/Redo)
       await page.locator('[data-testid="drawer-tab-dna"]').click();
       await page.waitForTimeout(150);
       const presetVisible = await page.locator('[data-testid="preset-mars-loner"]').isVisible();
       console.log(`[AUDIT][${vp.name}] DNA tab preset-mars-loner visible=${presetVisible}`);
       if (!presetVisible) failures.push(`${vp.name} preset-mars-loner not visible in DNA tab`);
+
+      // Quick Paste chord line
+      await page.locator('[data-testid="chord-paste-input"]').fill('| Cmaj7 | Am7 | Fmaj7 | G6 |');
+      await page.locator('[data-testid="chord-paste-apply-btn"]').click();
+      await page.waitForTimeout(120);
+      const chip0 = (await page.locator('[data-testid="chord-chip-0"]').innerText()).replace(/\s+/g, ' ');
+      const chip1 = (await page.locator('[data-testid="chord-chip-1"]').innerText()).replace(/\s+/g, ' ');
+      const chip2 = (await page.locator('[data-testid="chord-chip-2"]').innerText()).replace(/\s+/g, ' ');
+      const chip3 = (await page.locator('[data-testid="chord-chip-3"]').innerText()).replace(/\s+/g, ' ');
+      console.log(`[AUDIT][${vp.name}] Chord paste chips: [${chip0}, ${chip1}, ${chip2}, ${chip3}]`);
+      if (
+        !chip0.includes('Cmaj7') ||
+        !chip1.includes('Am7') ||
+        !chip2.includes('Fmaj7') ||
+        !chip3.includes('G6')
+      ) {
+        failures.push(`${vp.name} chord quick paste did not update chips`);
+      }
+
+      // Undo & Redo buttons
+      const undoBtn = page.locator('[data-testid="undo-btn"]');
+      const redoBtn = page.locator('[data-testid="redo-btn"]');
+      const undoEnabled = !(await undoBtn.isDisabled());
+      await undoBtn.click();
+      await page.waitForTimeout(100);
+      const redoEnabled = !(await redoBtn.isDisabled());
+      await redoBtn.click();
+      await page.waitForTimeout(100);
+      console.log(`[AUDIT][${vp.name}] Undo/Redo: undoEnabled=${undoEnabled}, redoEnabled=${redoEnabled}`);
+      if (!undoEnabled || !redoEnabled) {
+        failures.push(`${vp.name} Undo/Redo failed: undo=${undoEnabled}, redo=${redoEnabled}`);
+      }
+
+      // SectionBar: add section, switch, toggle playback mode
+      const secBarVisible = await page.locator('[data-testid="section-bar"]').isVisible();
+      const secBefore = await page.locator('[data-testid^="section-chip-"]').count();
+      await page.locator('[data-testid="add-section-btn"]').click();
+      await page.waitForTimeout(100);
+      const secAfter = await page.locator('[data-testid^="section-chip-"]').count();
+      await page.locator('[data-testid="section-delete-btn"]').click();
+      await page.waitForTimeout(100);
+      const modeToggle = page.locator('[data-testid="playback-mode-toggle"]');
+      const modeInit = await modeToggle.getAttribute('aria-pressed');
+      await modeToggle.click();
+      await page.waitForTimeout(80);
+      const modeSong = await modeToggle.getAttribute('aria-pressed');
+      console.log(`[AUDIT][${vp.name}] SectionBar visible=${secBarVisible}, count ${secBefore}->${secAfter}, mode ${modeInit}->${modeSong}`);
+      if (!secBarVisible || secAfter !== secBefore + 1 || modeInit !== 'false' || modeSong !== 'true') {
+        failures.push(`${vp.name} SectionBar / playback-mode-toggle check failed`);
+      }
+
+      // Count-In, Metronome, Tap Tempo toggles
+      const countInBtn = page.locator('[data-testid="count-in-toggle"]');
+      await countInBtn.click();
+      const countInPressed = await countInBtn.getAttribute('aria-pressed');
+      await countInBtn.click();
+      const metBtn = page.locator('[data-testid="metronome-toggle"]');
+      await metBtn.click();
+      const metPressed = await metBtn.getAttribute('aria-pressed');
+      await metBtn.click();
+      const tapBtn = page.locator('[data-testid="tap-tempo-btn"]');
+      const tapVisible = await tapBtn.isVisible();
+      console.log(`[AUDIT][${vp.name}] Live helpers: countIn=${countInPressed}, metro=${metPressed}, tapVisible=${tapVisible}`);
+      if (countInPressed !== 'true' || metPressed !== 'true' || !tapVisible) {
+        failures.push(`${vp.name} Count-In/Metronome/Tap Tempo check failed`);
+      }
+
       await checkOverflow(page, vp.name, 'DNA tab', failures);
       if (vp.name === 'iPad') {
         const h = await page.locator('[data-testid="preset-mars-loner"]').evaluate((e) => Math.round(e.getBoundingClientRect().height));
@@ -306,7 +381,25 @@ async function runAudit() {
         if (h < 44) failures.push(`iPad preset-mars-loner height ${h}px < 44px`);
       }
 
-      // 5. Drawer Tab: Stems (Save -> List -> Load/Mix -> Delete)
+      // 5. Drawer Tab: Projects (Save -> List -> Delete in IndexedDB)
+      await page.locator('[data-testid="drawer-tab-projects"]').click();
+      await page.waitForTimeout(150);
+      await page.locator('[data-testid="project-name-input"]').fill('Audit Project');
+      await page.locator('[data-testid="save-project-btn"]').click();
+      await page.waitForTimeout(250);
+      const projSavedCount = await page.locator('[data-testid="project-item"]').count();
+      console.log(`[AUDIT][${vp.name}] Projects saved count=${projSavedCount}`);
+      if (projSavedCount < 1) failures.push(`${vp.name} failed to save project in IndexedDB`);
+      await page.locator('[data-testid="delete-project-btn"]').first().click();
+      await page.waitForTimeout(250);
+      const projAfterDelete = await page.locator('[data-testid="project-item"]').count();
+      console.log(`[AUDIT][${vp.name}] Projects count after delete=${projAfterDelete}`);
+      if (projAfterDelete !== projSavedCount - 1) {
+        failures.push(`${vp.name} project delete failed: ${projSavedCount} -> ${projAfterDelete}`);
+      }
+      await checkOverflow(page, vp.name, 'Projects tab', failures);
+
+      // 5b. Drawer Tab: Stems (Save -> List -> Load/Mix -> Delete)
       await page.locator('[data-testid="drawer-tab-stems"]').click();
       await page.waitForTimeout(150);
       await page.locator('[data-testid="stem-name-input"]').fill('Audit Drum Stem');

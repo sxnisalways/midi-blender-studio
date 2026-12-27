@@ -6,10 +6,12 @@ import {
 } from '../data/styleDna';
 import {
   buildPatternSequence,
+  buildSongSequence,
   getEffectiveBpm,
   SequenceConfig,
   TrackId,
 } from './patternEngine';
+import type { SongSection } from '../data/songSections';
 
 interface RawMidiEvent {
   tick: number;
@@ -267,5 +269,133 @@ export function downloadTrackMidiFile(
   const safeName =
     filename ??
     `midi-blender-${track}-${sigSlug}-${config.key}-${tempoSlug}-${config.bars}bars.mid`;
+  return triggerBlobDownload(bytes, safeName);
+}
+
+/**
+ * Exports continuous multi-section SMF Type 1 .mid bytes across all SongSections.
+ */
+export function exportSongMidiBytes(
+  sections: SongSection[],
+  baseConfig: Omit<SequenceConfig, 'bars' | 'chords' | 'drums' | 'autoFill'>
+): Uint8Array {
+  const ppqn = baseConfig.ppqn ?? PPQN;
+  const sequence = buildSongSequence(sections, { ...baseConfig, ppqn });
+  const stubConfig: SequenceConfig = {
+    ...baseConfig,
+    ppqn,
+    bars: sections.reduce((sum, s) => sum + s.bars, 0),
+    chords: sections[0]?.chords ?? ['Imaj7'],
+    drums: sections[0]?.drumPattern ?? {
+      kick: [],
+      snare: [],
+      hihatClosed: [],
+      hihatOpen: [],
+      perc: [],
+    },
+  };
+
+  const track0 = buildConductorChunk(stubConfig, 'MIDI Blender Studio - Song');
+  const drumsMeta = getTrackExportMeta('drums', stubConfig);
+  const bassMeta = getTrackExportMeta('bass', stubConfig);
+  const keysMeta = getTrackExportMeta('keys', stubConfig);
+
+  const track1 = buildTrackChunk(
+    buildTrackEvents('drums', drumsMeta.name, drumsMeta.channel, drumsMeta.gmProgram, sequence.events)
+  );
+  const track2 = buildTrackChunk(
+    buildTrackEvents('bass', bassMeta.name, bassMeta.channel, bassMeta.gmProgram, sequence.events)
+  );
+  const track3 = buildTrackChunk(
+    buildTrackEvents('keys', keysMeta.name, keysMeta.channel, keysMeta.gmProgram, sequence.events)
+  );
+
+  const header = [
+    0x4d, 0x54, 0x68, 0x64,
+    ...writeUint32BE(6),
+    ...writeUint16BE(1),
+    ...writeUint16BE(4),
+    ...writeUint16BE(ppqn),
+  ];
+
+  return new Uint8Array([...header, ...track0, ...track1, ...track2, ...track3]);
+}
+
+/**
+ * Exports a single-track continuous multi-section SMF Type 1 .mid file.
+ */
+export function exportSingleTrackSongMidiBytes(
+  sections: SongSection[],
+  baseConfig: Omit<SequenceConfig, 'bars' | 'chords' | 'drums' | 'autoFill'>,
+  track: TrackId
+): Uint8Array {
+  const ppqn = baseConfig.ppqn ?? PPQN;
+  const isolatedMixer = {
+    drums: { volume: baseConfig.mixer?.drums?.volume ?? 88, muted: track !== 'drums', solo: false },
+    bass: { volume: baseConfig.mixer?.bass?.volume ?? 82, muted: track !== 'bass', solo: false },
+    keys: { volume: baseConfig.mixer?.keys?.volume ?? 78, muted: track !== 'keys', solo: false },
+  };
+  const sequence = buildSongSequence(sections, { ...baseConfig, ppqn, mixer: isolatedMixer });
+  const stubConfig: SequenceConfig = {
+    ...baseConfig,
+    ppqn,
+    bars: sections.reduce((sum, s) => sum + s.bars, 0),
+    chords: sections[0]?.chords ?? ['Imaj7'],
+    drums: sections[0]?.drumPattern ?? {
+      kick: [],
+      snare: [],
+      hihatClosed: [],
+      hihatOpen: [],
+      perc: [],
+    },
+  };
+  const meta = getTrackExportMeta(track, stubConfig);
+
+  const track0 = buildConductorChunk(stubConfig, `MIDI Blender Studio - Song ${meta.name}`);
+  const track1 = buildTrackChunk(
+    buildTrackEvents(track, meta.name, meta.channel, meta.gmProgram, sequence.events)
+  );
+
+  const header = [
+    0x4d, 0x54, 0x68, 0x64,
+    ...writeUint32BE(6),
+    ...writeUint16BE(1),
+    ...writeUint16BE(2),
+    ...writeUint16BE(ppqn),
+  ];
+
+  return new Uint8Array([...header, ...track0, ...track1]);
+}
+
+export function downloadSongMidiFile(
+  sections: SongSection[],
+  baseConfig: Omit<SequenceConfig, 'bars' | 'chords' | 'drums' | 'autoFill'>,
+  filename?: string
+): string {
+  const bytes = exportSongMidiBytes(sections, baseConfig);
+  const sigSlug = baseConfig.timeSig.replace('/', '-');
+  const effBpm = getEffectiveBpm(baseConfig.bpm, baseConfig.halfTime);
+  const tempoSlug = baseConfig.halfTime ? `${effBpm}bpm-half` : `${baseConfig.bpm}bpm`;
+  const totalBars = sections.reduce((sum, s) => sum + s.bars, 0);
+  const safeName =
+    filename ??
+    `midi-blender-song-${sigSlug}-${baseConfig.key}-${tempoSlug}-${totalBars}bars.mid`;
+  return triggerBlobDownload(bytes, safeName);
+}
+
+export function downloadTrackSongMidiFile(
+  sections: SongSection[],
+  baseConfig: Omit<SequenceConfig, 'bars' | 'chords' | 'drums' | 'autoFill'>,
+  track: TrackId,
+  filename?: string
+): string {
+  const bytes = exportSingleTrackSongMidiBytes(sections, baseConfig, track);
+  const sigSlug = baseConfig.timeSig.replace('/', '-');
+  const effBpm = getEffectiveBpm(baseConfig.bpm, baseConfig.halfTime);
+  const tempoSlug = baseConfig.halfTime ? `${effBpm}bpm-half` : `${baseConfig.bpm}bpm`;
+  const totalBars = sections.reduce((sum, s) => sum + s.bars, 0);
+  const safeName =
+    filename ??
+    `midi-blender-song-${track}-${sigSlug}-${baseConfig.key}-${tempoSlug}-${totalBars}bars.mid`;
   return triggerBlobDownload(bytes, safeName);
 }

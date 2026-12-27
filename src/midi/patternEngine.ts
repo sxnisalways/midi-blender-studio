@@ -27,6 +27,7 @@ import {
   TimeSignature,
   VelocityProfile,
 } from '../data/styleDna';
+import type { SongSection } from '../data/songSections';
 
 export type TrackId = 'drums' | 'bass' | 'keys';
 
@@ -595,6 +596,68 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
     events,
     totalTicks,
     totalMs: ticksToMs(totalTicks, effectiveBpm, ppqn),
+    ticksPerBar,
+    stepsPerBar,
+    ppqn,
+  };
+}
+
+export type SongBaseConfig = Omit<
+  SequenceConfig,
+  'bars' | 'chords' | 'drums' | 'autoFill'
+>;
+
+/**
+ * Stitches multiple SongSections sequentially into a single continuous
+ * GeneratedSequence with cumulative tick, ms, and barIndex offsets.
+ */
+export function buildSongSequence(
+  sections: SongSection[],
+  baseConfig: SongBaseConfig
+): GeneratedSequence {
+  const ppqn = baseConfig.ppqn ?? PPQN;
+  const effectiveBpm = getEffectiveBpm(baseConfig.bpm, baseConfig.halfTime);
+  const stepsPerBar = getStepsPerBar(baseConfig.timeSig);
+  const ticksPerBar = getTicksPerBar(baseConfig.timeSig, ppqn);
+
+  const allEvents: ScheduledNoteEvent[] = [];
+  let cumulativeTicks = 0;
+  let cumulativeBars = 0;
+
+  for (let i = 0; i < sections.length; i++) {
+    const section = sections[i];
+    const sectionSeq = buildPatternSequence({
+      ...baseConfig,
+      ppqn,
+      bars: section.bars,
+      chords: section.chords,
+      drums: section.drumPattern,
+      autoFill: section.autoFill,
+      seed: (baseConfig.seed ?? 4201) + i * 101,
+    });
+
+    for (const ev of sectionSeq.events) {
+      const startTick = ev.startTick + cumulativeTicks;
+      allEvents.push({
+        ...ev,
+        barIndex: ev.barIndex + cumulativeBars,
+        startTick,
+        startMs: ticksToMs(startTick, effectiveBpm, ppqn),
+      });
+    }
+
+    cumulativeTicks += sectionSeq.totalTicks;
+    cumulativeBars += section.bars;
+  }
+
+  allEvents.sort(
+    (a, b) => a.startTick - b.startTick || a.channel - b.channel || a.midiNote - b.midiNote
+  );
+
+  return {
+    events: allEvents,
+    totalTicks: cumulativeTicks,
+    totalMs: ticksToMs(cumulativeTicks, effectiveBpm, ppqn),
     ticksPerBar,
     stepsPerBar,
     ppqn,
