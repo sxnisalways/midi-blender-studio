@@ -55,9 +55,15 @@ import {
   TrackId,
   TrackMixerState,
 } from '../midi/patternEngine';
-import type { Sf2Slot } from '../storage/sf2Store';
+import type { Sf2PresetSelection, Sf2Slot } from '../storage/sf2Store';
 
 export type EngineMode = 'SF2' | 'SAMPLE' | 'SYNTH';
+
+export interface Sf2PresetOption {
+  bank: number;
+  program: number;
+  name: string;
+}
 
 export interface EffectsState {
   reverb: number; // 0..100
@@ -98,9 +104,26 @@ export function computeWaveformPeaks(buffer: AudioBuffer, bars = 96): number[] {
   return peaks.map((p) => Number((p / maxPeak).toFixed(3)));
 }
 
+interface RawSf2Patch {
+  bankMSB?: number;
+  bankLSB?: number;
+  program?: number;
+  name?: string;
+  isGMGSDrum?: boolean;
+  isDrum?: boolean;
+}
+
 type Sf2SynthLike = {
   soundBankManager: {
     addSoundBank(soundBankBuffer: ArrayBuffer, id: string, bankOffset?: number): Promise<void>;
+  };
+  presetList?: RawSf2Patch[];
+  midiChannels?: Array<{
+    setDrums?(isDrum: boolean): void;
+  }>;
+  eventHandler?: {
+    addEvent?(event: string, id: string, callback: (data: RawSf2Patch[]) => void): void;
+    removeEvent?(event: string, id: string): void;
   };
   isReady: Promise<unknown>;
   connect(destination: AudioNode): void;
@@ -112,6 +135,23 @@ type Sf2SynthLike = {
   stopAll(force?: boolean): void;
   destroy(): void;
 };
+
+function normalizeSf2Presets(rawList: RawSf2Patch[] | undefined): Sf2PresetOption[] {
+  if (!Array.isArray(rawList) || rawList.length === 0) return [];
+  const seen = new Set<string>();
+  const out: Sf2PresetOption[] = [];
+  for (const p of rawList) {
+    const bank = p.isGMGSDrum ? 128 : Math.max(0, Math.min(128, Math.round(p.bankMSB ?? 0)));
+    const program = Math.max(0, Math.min(127, Math.round(p.program ?? 0)));
+    const key = `${bank}:${program}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const name = (p.name ?? '').trim() || `Preset ${program}`;
+    out.push({ bank, program, name });
+  }
+  out.sort((a, b) => (a.bank !== b.bank ? a.bank - b.bank : a.program - b.program));
+  return out;
+}
 
 function midiToFreq(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
@@ -256,6 +296,13 @@ export class SoundEngine {
     bass: null,
     keys: null,
   };
+  private sf2Presets: Record<Sf2Slot, Sf2PresetOption[]> = {
+    master: [],
+    drums: [],
+    bass: [],
+    keys: [],
+  };
+  private sf2SelectedPreset: Partial<Record<Sf2Slot, Sf2PresetSelection>> = {};
   private workletLoaded = false;
 
   private toneFilter: BiquadFilterNode | null = null;
@@ -310,9 +357,24 @@ export class SoundEngine {
 
   private modeListeners = new Set<(mode: EngineMode) => void>();
   private stepListeners = new Set<(bar: number, step: number) => void>();
+  private presetListListeners = new Set<(slot: Sf2Slot, presets: Sf2PresetOption[]) => void>();
 
   getMode(): EngineMode {
     return this.mode;
+  }
+
+  getSlotPresets(slot: Sf2Slot): Sf2PresetOption[] {
+    return this.sf2Presets[slot] ?? [];
+  }
+
+  onPresetListChange(cb: (slot: Sf2Slot, presets: Sf2PresetOption[]) => void): () => void {
+    this.presetListListeners.add(cb);
+    return () => this.presetListListeners.delete(cb);
+  }
+
+  private emitPresetList(slot: Sf2Slot, presets: Sf2PresetOption[]): void {
+    this.sf2Presets[slot] = presets;
+    for (const cb of this.presetListListeners) cb(slot, presets);
   }
 
   private setMode(next: EngineMode): void {
@@ -457,15 +519,19 @@ export class SoundEngine {
 
   private disposeSynthSlot(slot: Sf2Slot): void {
     const synth = this.sf2Synths[slot];
-    if (!synth) return;
-    try {
-      synth.stopAll(true);
-      synth.disconnect();
-      synth.destroy();
-    } catch {
-      // ignore cleanup errors
+    if (synth) {
+      try {
+        synth.eventHandler?.removeEvent?.('presetListChange', `mbs-presets-${slot}`);
+        synth.stopAll(true);
+        synth.disconnect();
+        synth.destroy();
+      } catch {
+        // ignore cleanup errors
+      }
+      this.sf2Synths[slot] = null;
     }
-    this.sf2Synths[slot] = null;
+    delete this.sf2SelectedPreset[slot];
+    this.emitPresetList(slot, []);
   }
 
   setEffects(fx: EffectsState): void {
@@ -575,11 +641,130 @@ export class SoundEngine {
     this.keysPatch = keysPatch;
     const bassSynth = this.getSynthForTrack('bass');
     const keysSynth = this.getSynthForTrack('keys');
-    if (bassSynth) {
+    if (bassSynth && !this.sf2SelectedPreset.bass) {
+      bassSynth.controllerChange(0, 0, 0);
+      bassSynth.controllerChange(0, 32, 0);
       bassSynth.programChange(0, getBassPatchMeta(bassPatch).gmProgram);
     }
-    if (keysSynth) {
+    if (keysSynth && !this.sf2SelectedPreset.keys) {
+      keysSynth.controllerChange(1, 0, 0);
+      keysSynth.controllerChange(1, 32, 0);
       keysSynth.programChange(1, getKeysPatchMeta(keysPatch).gmProgram);
+    }
+  }
+
+  /**
+   * Selects a specific SF2 Bank & Program for a slot.
+   * For the drums slot (MIDI channel 9), supports Bank 0 custom drum kits
+   * by disabling GM/GS drum lock via setDrums(false) when bank < 128.
+   */
+  setSlotPreset(slot: Sf2Slot, bank: number, program: number, name?: string): void {
+    const safeBank = Math.max(0, Math.min(128, Math.round(bank)));
+    const safeProgram = Math.max(0, Math.min(127, Math.round(program)));
+    this.sf2SelectedPreset[slot] = {
+      bank: safeBank,
+      program: safeProgram,
+      ...(name !== undefined ? { name } : {}),
+    };
+
+    const synth = this.sf2Synths[slot];
+    if (!synth) return;
+
+    const applyChannelPreset = (ch: number, isDrumBank: boolean, bankMsb: number, prog: number) => {
+      try {
+        synth.midiChannels?.[ch]?.setDrums?.(isDrumBank);
+      } catch {
+        // Ignore if mock/older worklet lacks setDrums
+      }
+      if (isDrumBank) {
+        synth.controllerChange(ch, 0, 0);
+        synth.controllerChange(ch, 32, 0);
+      } else {
+        synth.controllerChange(ch, 0, bankMsb & 0x7f);
+        synth.controllerChange(ch, 32, 0);
+      }
+      synth.programChange(ch, prog);
+    };
+
+    if (slot === 'drums') {
+      const isDrumBank = safeBank >= 128;
+      applyChannelPreset(9, isDrumBank, isDrumBank ? 0 : safeBank, safeProgram);
+    } else if (slot === 'bass') {
+      applyChannelPreset(0, safeBank >= 128, safeBank >= 128 ? 0 : safeBank, safeProgram);
+    } else if (slot === 'keys') {
+      applyChannelPreset(1, safeBank >= 128, safeBank >= 128 ? 0 : safeBank, safeProgram);
+    } else {
+      // master fallback slot
+      if (safeBank >= 128) {
+        applyChannelPreset(9, true, 0, safeProgram);
+      } else {
+        applyChannelPreset(1, false, safeBank, safeProgram);
+      }
+    }
+  }
+
+  /**
+   * Triggers a brief audition sound for the given SF2 slot:
+   * - drums: Kick + Snare + Closed Hat mini hit
+   * - bass: root note C2 (MIDI 36)
+   * - keys: Cmaj7 chord (MIDI 60, 64, 67, 71)
+   * - master: C4 (MIDI 60)
+   */
+  async previewSlotSound(slot: Sf2Slot): Promise<void> {
+    await this.ensureAudioReady();
+    if (!this.ctx) return;
+
+    const synth = this.sf2Synths[slot] ?? this.sf2Synths.master ?? null;
+    const scheduleSynthNote = (ch: number, note: number, vel: number, delayMs: number, durMs: number) => {
+      if (!synth) return;
+      const onTimer = setTimeout(() => {
+        synth.noteOn(ch, note, vel);
+        this.activeTimeouts.delete(onTimer);
+      }, delayMs);
+      const offTimer = setTimeout(() => {
+        synth.noteOff(ch, note);
+        this.activeTimeouts.delete(offTimer);
+      }, delayMs + durMs);
+      this.activeTimeouts.add(onTimer);
+      this.activeTimeouts.add(offTimer);
+    };
+
+    if (synth) {
+      if (slot === 'drums') {
+        scheduleSynthNote(9, DRUM_NOTE_MAP.kick, 108, 0, 140);
+        scheduleSynthNote(9, DRUM_NOTE_MAP.hihatClosed, 82, 0, 90);
+        scheduleSynthNote(9, DRUM_NOTE_MAP.snare, 102, 180, 160);
+        scheduleSynthNote(9, DRUM_NOTE_MAP.hihatClosed, 78, 180, 90);
+      } else if (slot === 'bass') {
+        scheduleSynthNote(0, 36, 106, 0, 360);
+      } else if (slot === 'keys') {
+        [60, 64, 67, 71].forEach((n, idx) => scheduleSynthNote(1, n, 88, idx * 18, 480));
+      } else {
+        const sel = this.sf2SelectedPreset.master;
+        if (sel && sel.bank >= 128) {
+          scheduleSynthNote(9, DRUM_NOTE_MAP.kick, 108, 0, 160);
+        } else {
+          scheduleSynthNote(1, 60, 96, 0, 420);
+        }
+      }
+      return;
+    }
+
+    // Zero-config fallback audition using built-in samples/synth
+    const now = this.ctx.currentTime + 0.01;
+    if (slot === 'drums') {
+      this.triggerDrumSample('kick', now, 0.9);
+      this.triggerDrumSample('hihatClosed', now, 0.65);
+      this.triggerDrumSample('snare', now + 0.18, 0.82);
+      this.triggerDrumSample('hihatClosed', now + 0.18, 0.6);
+    } else if (slot === 'bass') {
+      this.triggerBassVoice(36, now, 0.36, 0.85);
+    } else if (slot === 'keys') {
+      [60, 64, 67, 71].forEach((n, idx) =>
+        this.triggerKeysVoice(n, now + idx * 0.018, 0.48, 0.7)
+      );
+    } else {
+      this.triggerKeysVoice(60, now, 0.42, 0.78);
     }
   }
 
@@ -613,8 +798,9 @@ export class SoundEngine {
   async loadSoundFontBuffer(
     buffer: ArrayBuffer,
     _name: string,
-    slot: Sf2Slot = 'master'
-  ): Promise<void> {
+    slot: Sf2Slot = 'master',
+    initialPreset?: Sf2PresetSelection
+  ): Promise<Sf2PresetOption[]> {
     await this.ensureAudioReady();
     if (!this.ctx || !this.fxInput) {
       throw new Error('AudioContext is not available for SF2 loading.');
@@ -634,22 +820,51 @@ export class SoundEngine {
     this.disposeSynthSlot(slot);
 
     const synth = new WorkletSynthesizer(this.ctx) as unknown as Sf2SynthLike;
+    try {
+      synth.eventHandler?.addEvent?.('presetListChange', `mbs-presets-${slot}`, (list) => {
+        const normalized = normalizeSf2Presets(list);
+        this.emitPresetList(slot, normalized);
+        if (this.sf2SelectedPreset[slot]) {
+          const sel = this.sf2SelectedPreset[slot]!;
+          this.setSlotPreset(slot, sel.bank, sel.program, sel.name);
+        }
+      });
+    } catch {
+      // ignore if eventHandler unavailable
+    }
+
     await synth.soundBankManager.addSoundBank(buffer.slice(0), `slot-${slot}`);
     await synth.isReady;
 
     const target = slot === 'master' ? this.fxInput : this.trackGains[slot] ?? this.fxInput;
     synth.connect(target);
 
-    if (slot === 'master' || slot === 'bass') {
-      synth.programChange(0, getBassPatchMeta(this.bassPatch).gmProgram);
-    }
-    if (slot === 'master' || slot === 'keys') {
-      synth.programChange(1, getKeysPatchMeta(this.keysPatch).gmProgram);
+    this.sf2Synths[slot] = synth;
+
+    const presets = normalizeSf2Presets(synth.presetList);
+    this.emitPresetList(slot, presets);
+
+    if (initialPreset) {
+      this.setSlotPreset(slot, initialPreset.bank, initialPreset.program, initialPreset.name);
+    } else if (slot === 'drums' && presets.length > 0) {
+      // If a custom drum SF2 has no Bank 128 presets, automatically unlock Bank 0
+      const hasDrumBank = presets.some((p) => p.bank >= 128);
+      const preferred = hasDrumBank
+        ? presets.find((p) => p.bank >= 128)!
+        : presets[0];
+      this.setSlotPreset('drums', preferred.bank, preferred.program, preferred.name);
+    } else {
+      if (slot === 'master' || slot === 'bass') {
+        synth.programChange(0, getBassPatchMeta(this.bassPatch).gmProgram);
+      }
+      if (slot === 'master' || slot === 'keys') {
+        synth.programChange(1, getKeysPatchMeta(this.keysPatch).gmProgram);
+      }
     }
 
-    this.sf2Synths[slot] = synth;
     this.setMode('SF2');
     this.applyMixer();
+    return presets;
   }
 
   async unloadSoundFont(slot?: Sf2Slot): Promise<void> {

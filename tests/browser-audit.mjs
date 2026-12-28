@@ -185,6 +185,21 @@ async function runAudit() {
       if (!audioBtnVisible) failures.push(`${vp.name} missing visible load-audio-loop-btn`);
       if (!keysRowText.includes('Piano / Keys')) failures.push(`${vp.name} expected 'Piano / Keys' label on row 3`);
 
+      // TASK-006: Check default playbackMode is 'song' and TrackTimeline shows continuous section labels
+      const defaultModePressed = await page.locator('[data-testid="playback-mode-toggle"]').getAttribute('aria-pressed');
+      const secLabel0 = (await page.locator('[data-testid="timeline-section-label-0"]').innerText()).trim();
+      const secLabel1 = (await page.locator('[data-testid="timeline-section-label-1"]').innerText()).trim();
+      const secLabel2 = (await page.locator('[data-testid="timeline-section-label-2"]').innerText()).trim();
+      console.log(
+        `[AUDIT][${vp.name}] Default Song Mode=${defaultModePressed}, timeline sections=[${secLabel0} | ${secLabel1} | ${secLabel2}]`
+      );
+      if (defaultModePressed !== 'true') {
+        failures.push(`${vp.name} expected default playbackMode='song' (aria-pressed=true), got ${defaultModePressed}`);
+      }
+      if (!secLabel0.includes('Intro') || !secLabel1.includes('Verse') || !secLabel2.includes('Chorus')) {
+        failures.push(`${vp.name} expected continuous Intro/Verse/Chorus labels on TrackTimeline`);
+      }
+
       // Check sticky header z-index and opaque background
       const headerStyle = await page.locator('[data-testid="transport-bar"]').evaluate((el) => {
         const cs = getComputedStyle(el);
@@ -364,9 +379,12 @@ async function runAudit() {
       const modeInit = await modeToggle.getAttribute('aria-pressed');
       await modeToggle.click();
       await page.waitForTimeout(80);
-      const modeSong = await modeToggle.getAttribute('aria-pressed');
-      console.log(`[AUDIT][${vp.name}] SectionBar visible=${secBarVisible}, count ${secBefore}->${secAfter}, mode ${modeInit}->${modeSong}`);
-      if (!secBarVisible || secAfter !== secBefore + 1 || modeInit !== 'false' || modeSong !== 'true') {
+      const modeLoop = await modeToggle.getAttribute('aria-pressed');
+      await modeToggle.click();
+      await page.waitForTimeout(80);
+      const modeBackToSong = await modeToggle.getAttribute('aria-pressed');
+      console.log(`[AUDIT][${vp.name}] SectionBar visible=${secBarVisible}, count ${secBefore}->${secAfter}, mode ${modeInit}->${modeLoop}->${modeBackToSong}`);
+      if (!secBarVisible || secAfter !== secBefore + 1 || modeInit !== 'true' || modeLoop !== 'false' || modeBackToSong !== 'true') {
         failures.push(`${vp.name} SectionBar / playback-mode-toggle check failed`);
       }
 
@@ -478,10 +496,20 @@ async function runAudit() {
       const sf2DrumsVisible = await page.locator('[data-testid="load-sf2-drums-btn"]').isVisible();
       const sf2BassVisible = await page.locator('[data-testid="load-sf2-bass-btn"]').isVisible();
       const sf2KeysVisible = await page.locator('[data-testid="load-sf2-keys-btn"]').isVisible();
+      const sf2PreviewAllVisible = await Promise.all(
+        ['drums', 'bass', 'keys', 'master'].map((slot) =>
+          page.locator(`[data-testid="sf2-preview-${slot}"]`).isVisible()
+        )
+      );
+      const sf2PresetAllVisible = await Promise.all(
+        ['drums', 'bass', 'keys', 'master'].map((slot) =>
+          page.locator(`[data-testid="sf2-preset-select-${slot}"]`).isVisible()
+        )
+      );
       const sf2RamText = (await page.locator('[data-testid="sf2-total-ram"]').innerText()).trim();
       const headerRamText = (await page.locator('[data-testid="open-fx-btn"]').innerText()).trim();
       console.log(
-        `[AUDIT][${vp.name}] FX tab dials=[groove:${grooveDialVisible}, swing:${swingDialVisible}, hum:${humDialVisible}], popover=${popoverVisible} (${humBeforeInc}->${humAfterInc}->${humReadout}), feel tight=${tightPressed}, neo=${neoPressed}, sf2=[master:${sf2Visible}, drums:${sf2DrumsVisible}, bass:${sf2BassVisible}, keys:${sf2KeysVisible}], ram="${sf2RamText}", header="${headerRamText}"`
+        `[AUDIT][${vp.name}] FX tab dials=[groove:${grooveDialVisible}, swing:${swingDialVisible}, hum:${humDialVisible}], popover=${popoverVisible} (${humBeforeInc}->${humAfterInc}->${humReadout}), feel tight=${tightPressed}, neo=${neoPressed}, sf2=[master:${sf2Visible}, drums:${sf2DrumsVisible}, bass:${sf2BassVisible}, keys:${sf2KeysVisible}], previews=${JSON.stringify(sf2PreviewAllVisible)}, presetSelects=${JSON.stringify(sf2PresetAllVisible)}, ram="${sf2RamText}", header="${headerRamText}"`
       );
       if (
         !grooveDialVisible ||
@@ -496,10 +524,31 @@ async function runAudit() {
         !sf2DrumsVisible ||
         !sf2BassVisible ||
         !sf2KeysVisible ||
+        !sf2PreviewAllVisible.every(Boolean) ||
+        !sf2PresetAllVisible.every(Boolean) ||
         !sf2RamText.includes('Total SF2:') ||
         !headerRamText.includes('SF2 RAM:')
       ) {
-        failures.push(`${vp.name} FX tab / RotaryDial checks failed`);
+        failures.push(`${vp.name} FX tab / RotaryDial / SF2 preview & preset checks failed`);
+      }
+
+      // TASK-006: Verify selecting a fake .7z archive triggers sf2-upload-error warning banner
+      const firstSf2Input = page.locator('input[type="file"][accept=".sf2,.sf3"]').first();
+      await firstSf2Input.setInputFiles({
+        name: 'CustomDrumKit.7z',
+        mimeType: 'application/x-7z-compressed',
+        buffer: Buffer.from('fake-7z-archive'),
+      });
+      await page.waitForTimeout(100);
+      const archiveErrVisible = await page.locator('[data-testid="sf2-upload-error"]').isVisible();
+      const archiveErrText = archiveErrVisible
+        ? (await page.locator('[data-testid="sf2-upload-error"]').innerText()).trim()
+        : '';
+      console.log(
+        `[AUDIT][${vp.name}] Archive .7z guard: visible=${archiveErrVisible}, text="${archiveErrText}"`
+      );
+      if (!archiveErrVisible || !archiveErrText.includes('.7z')) {
+        failures.push(`${vp.name} .7z archive upload warning did not appear cleanly`);
       }
       await checkOverflow(page, vp.name, 'FX tab', failures);
       if (vp.name === 'iPad') {
@@ -509,6 +558,14 @@ async function runAudit() {
             '[data-testid="load-sf2-drums-btn"]',
             '[data-testid="load-sf2-bass-btn"]',
             '[data-testid="load-sf2-keys-btn"]',
+            '[data-testid="sf2-preview-drums"]',
+            '[data-testid="sf2-preview-bass"]',
+            '[data-testid="sf2-preview-keys"]',
+            '[data-testid="sf2-preview-master"]',
+            '[data-testid="sf2-preset-select-drums"]',
+            '[data-testid="sf2-preset-select-bass"]',
+            '[data-testid="sf2-preset-select-keys"]',
+            '[data-testid="sf2-preset-select-master"]',
             '[data-testid="feel-neo-soul"]',
           ].map((sel) => {
             const r = document.querySelector(sel)?.getBoundingClientRect();

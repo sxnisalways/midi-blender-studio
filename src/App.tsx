@@ -47,6 +47,7 @@ import {
   AudioLoopMixerState,
   computeTapTempoBpm,
   EngineMode,
+  Sf2PresetOption,
   SoundEngine,
 } from './audio/soundEngine';
 import {
@@ -59,6 +60,8 @@ import {
   SF2_SLOTS,
   Sf2Metadata,
   Sf2Slot,
+  updateSf2SelectedPreset,
+  validateSf2FileName,
 } from './storage/sf2Store';
 import {
   AudioLoopMetadata,
@@ -126,7 +129,7 @@ export function App() {
   const [activeSectionId, setActiveSectionId] = useState<string>(
     () => initialSectionsRef.current![1]?.id ?? initialSectionsRef.current![0].id
   );
-  const [playbackMode, setPlaybackMode] = useState<PlaybackMode>('loop');
+  const [playbackMode, setPlaybackMode] = useState<PlaybackMode>('song');
   const [selectedChordBar, setSelectedChordBar] = useState<number | null>(null);
 
   // Undo / Redo History Stack
@@ -175,6 +178,7 @@ export function App() {
   // Transport & playback state
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [currentBar, setCurrentBar] = useState<number>(0);
+  const [songBar, setSongBar] = useState<number>(0);
   const [currentStep, setCurrentStep] = useState<number>(0);
   const [engineMode, setEngineMode] = useState<EngineMode>('SAMPLE');
 
@@ -185,6 +189,13 @@ export function App() {
     bass: null,
     keys: null,
   });
+  const [sf2PresetsBySlot, setSf2PresetsBySlot] = useState<Record<Sf2Slot, Sf2PresetOption[]>>({
+    master: [],
+    drums: [],
+    bass: [],
+    keys: [],
+  });
+  const [sf2UploadError, setSf2UploadError] = useState<string | null>(null);
   const [sf2LoadingSlot, setSf2LoadingSlot] = useState<Sf2Slot | null>(null);
   const [sf2StatusBySlot, setSf2StatusBySlot] = useState<Partial<Record<Sf2Slot, string>>>({});
   const [audioLoopMeta, setAudioLoopMeta] = useState<AudioLoopMetadata | null>(null);
@@ -407,8 +418,13 @@ export function App() {
 
   const totalSongBars = useMemo(() => getTotalSongBars(sections), [sections]);
 
+  const songTimelineSequence = useMemo(
+    () => buildSongSequence(sections, { ...songBaseConfig, mixer: undefined }),
+    [sections, songBaseConfig]
+  );
+
   // Single source of truth preview sequence (unmuted visual preview for timeline regions)
-  const timelineSequence = useMemo(
+  const loopTimelineSequence = useMemo(
     () =>
       buildPatternSequence({
         ...sequenceConfig,
@@ -418,7 +434,10 @@ export function App() {
     [sequenceConfig, activeSection?.bars, bars]
   );
 
-  const displayedBars = (activeSection?.bars ?? 4) as 4 | 8 | 16;
+  const timelineSequence =
+    playbackMode === 'song' ? songTimelineSequence : loopTimelineSequence;
+  const displayedBars =
+    playbackMode === 'song' ? totalSongBars : ((activeSection?.bars ?? 4) as number);
 
   // Initialize SoundEngine & hydrate persisted IndexedDB stores
   useEffect(() => {
@@ -427,8 +446,12 @@ export function App() {
     setEngineMode(engine.getMode());
 
     const offMode = engine.onModeChange((mode) => setEngineMode(mode));
+    const offPresets = engine.onPresetListChange((slot, presetList) => {
+      setSf2PresetsBySlot((prev) => ({ ...prev, [slot]: presetList }));
+    });
     const offStep = engine.onStepChange((bar, step) => {
       if (playbackModeRef.current === 'song') {
+        setSongBar(bar);
         const hit = getSectionAtBar(sectionsRef.current, bar);
         if (hit) {
           setActiveSectionId(hit.section.id);
@@ -437,6 +460,7 @@ export function App() {
           setCurrentBar(bar);
         }
       } else {
+        setSongBar(bar);
         setCurrentBar(bar);
       }
       setCurrentStep(step);
@@ -480,6 +504,7 @@ export function App() {
       if (stemTimerRef.current) clearTimeout(stemTimerRef.current);
       if (projectTimerRef.current) clearTimeout(projectTimerRef.current);
       offMode();
+      offPresets();
       offStep();
       engine.stop();
     };
@@ -525,6 +550,7 @@ export function App() {
       setIsPlaying(false);
       setCurrentStep(0);
       setCurrentBar(0);
+      setSongBar(0);
       return;
     }
     try {
@@ -537,7 +563,12 @@ export function App() {
           if (record) {
             setSf2LoadingSlot(slot);
             try {
-              await engine.loadSoundFontBuffer(record.data, record.name, slot);
+              await engine.loadSoundFontBuffer(
+                record.data,
+                record.name,
+                slot,
+                record.selectedPreset
+              );
               setSf2StatusBySlot((prev) => ({ ...prev, [slot]: 'Active' }));
             } catch {
               setSf2StatusBySlot((prev) => ({ ...prev, [slot]: 'Fallback' }));
@@ -608,6 +639,7 @@ export function App() {
   const handleRewind = useCallback(() => {
     engineRef.current?.rewind();
     setCurrentBar(0);
+    setSongBar(0);
     setCurrentStep(0);
   }, []);
 
@@ -1154,6 +1186,12 @@ export function App() {
   );
 
   const handleLoadSf2File = useCallback(async (file: File, slot: Sf2Slot) => {
+    const check = validateSf2FileName(file.name);
+    if (!check.ok) {
+      setSf2UploadError(check.error ?? 'Unsupported SoundFont file.');
+      return;
+    }
+    setSf2UploadError(null);
     setSf2LoadingSlot(slot);
     setSf2StatusBySlot((prev) => ({ ...prev, [slot]: 'Loading…' }));
     try {
@@ -1162,7 +1200,8 @@ export function App() {
       setSf2MetaBySlot((prev) => ({ ...prev, [slot]: meta }));
       if (engineRef.current) {
         await engineRef.current.ensureAudioReady();
-        await engineRef.current.loadSoundFontBuffer(buffer, file.name, slot);
+        const presets = await engineRef.current.loadSoundFontBuffer(buffer, file.name, slot);
+        setSf2PresetsBySlot((prev) => ({ ...prev, [slot]: presets }));
       }
       setSf2StatusBySlot((prev) => ({ ...prev, [slot]: 'Active' }));
     } catch {
@@ -1172,12 +1211,48 @@ export function App() {
     }
   }, []);
 
+  const handleSelectSf2Preset = useCallback(
+    async (slot: Sf2Slot, preset: Sf2PresetOption) => {
+      engineRef.current?.setSlotPreset(slot, preset.bank, preset.program, preset.name);
+      setSf2MetaBySlot((prev) => {
+        const cur = prev[slot];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          [slot]: {
+            ...cur,
+            selectedPreset: {
+              bank: preset.bank,
+              program: preset.program,
+              name: preset.name,
+            },
+          },
+        };
+      });
+      try {
+        await updateSf2SelectedPreset(slot, {
+          bank: preset.bank,
+          program: preset.program,
+          name: preset.name,
+        });
+      } catch {
+        // Non-fatal persistence fallback
+      }
+    },
+    []
+  );
+
+  const handlePreviewSf2Slot = useCallback((slot: Sf2Slot) => {
+    engineRef.current?.previewSlotSound(slot).catch(() => {});
+  }, []);
+
   const handleClearSf2 = useCallback(async (slot: Sf2Slot) => {
     setSf2LoadingSlot(slot);
     try {
       await clearSf2(slot);
       await engineRef.current?.unloadSoundFont(slot);
       setSf2MetaBySlot((prev) => ({ ...prev, [slot]: null }));
+      setSf2PresetsBySlot((prev) => ({ ...prev, [slot]: [] }));
       setSf2StatusBySlot((prev) => ({ ...prev, [slot]: undefined }));
     } finally {
       setSf2LoadingSlot(null);
@@ -1440,6 +1515,16 @@ export function App() {
           audioLoopMeta={audioLoopMeta}
           audioLoopMixer={audioLoopMixer}
           audioLoopLoading={audioLoopLoading}
+          playbackMode={playbackMode}
+          sections={sections}
+          activeSectionId={activeSectionId}
+          songBar={songBar}
+          onSelectSection={(id) => {
+            setActiveSectionId(id);
+            if (!isPlaying) {
+              setCurrentBar(0);
+            }
+          }}
           onSelectTrack={handleSelectTrack}
           onEditChordBar={handleEditChordBar}
           onChangeTrackMixer={handleChangeTrackMixer}
@@ -1541,6 +1626,11 @@ export function App() {
               sf2MetaBySlot={sf2MetaBySlot}
               sf2LoadingSlot={sf2LoadingSlot}
               sf2StatusBySlot={sf2StatusBySlot}
+              sf2PresetsBySlot={sf2PresetsBySlot}
+              sf2UploadError={sf2UploadError}
+              onSf2UploadError={setSf2UploadError}
+              onSelectSf2Preset={handleSelectSf2Preset}
+              onPreviewSf2Slot={handlePreviewSf2Slot}
               onLoadSf2File={handleLoadSf2File}
               onClearSf2={handleClearSf2}
             />

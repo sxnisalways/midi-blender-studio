@@ -9,6 +9,8 @@ import {
   loadSf2,
   saveSf2,
   SF2_RAM_WARNING_BYTES,
+  updateSf2SelectedPreset,
+  validateSf2FileName,
 } from '../src/storage/sf2Store';
 import { SoundEngine } from '../src/audio/soundEngine';
 import { BUILT_IN_PRESETS } from '../src/data/styleDna';
@@ -79,6 +81,56 @@ describe('SF2 IndexedDB Storage & Fallback Engine (AC-3)', () => {
     expect(formatByteSize(512)).toBe('512 B');
     expect(formatByteSize(2048)).toBe('2.0 KB');
     expect(formatByteSize(5 * 1024 * 1024)).toBe('5.00 MB');
+  });
+
+  it('validates SF2 filenames and rejects compressed archives (.7z, .zip, .rar, .tar, .gz) (TASK-006)', () => {
+    expect(validateSf2FileName('MuldjordKit.sf2')).toEqual({ ok: true });
+    expect(validateSf2FileName('VintageKeys.SF3')).toEqual({ ok: true });
+
+    const r7z = validateSf2FileName('DrumKit.7z');
+    expect(r7z.ok).toBe(false);
+    expect(r7z.error?.toLowerCase()).toContain('extract');
+    expect(r7z.error).toContain('.7z');
+
+    const rZip = validateSf2FileName('SoundFont.zip');
+    expect(rZip.ok).toBe(false);
+    expect(rZip.error).toContain('.zip');
+
+    const rRar = validateSf2FileName('BassPack.rar');
+    expect(rRar.ok).toBe(false);
+    expect(rRar.error).toContain('.rar');
+
+    const rTar = validateSf2FileName('Archive.tar');
+    expect(rTar.ok).toBe(false);
+    expect(rTar.error).toContain('.tar');
+
+    const rGz = validateSf2FileName('Archive.gz');
+    expect(rGz.ok).toBe(false);
+    expect(rGz.error).toContain('.gz');
+  });
+
+  it('persists and updates selectedPreset metadata per SF2 slot without losing binary data (TASK-006)', async () => {
+    const drumBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 1, 2, 3, 4]);
+    const saved = await saveSf2('CustomDrum.sf2', drumBytes.buffer, 'drums', {
+      bank: 0,
+      program: 0,
+      name: 'Indie Kit',
+    });
+    expect(saved.selectedPreset).toEqual({ bank: 0, program: 0, name: 'Indie Kit' });
+
+    const meta1 = await getSf2Metadata('drums');
+    expect(meta1?.selectedPreset).toEqual({ bank: 0, program: 0, name: 'Indie Kit' });
+
+    const updated = await updateSf2SelectedPreset('drums', {
+      bank: 128,
+      program: 2,
+      name: 'Room Kit',
+    });
+    expect(updated?.selectedPreset).toEqual({ bank: 128, program: 2, name: 'Room Kit' });
+
+    const reloaded = await loadSf2('drums');
+    expect(reloaded?.selectedPreset).toEqual({ bank: 128, program: 2, name: 'Room Kit' });
+    expect(Array.from(new Uint8Array(reloaded!.data))).toEqual(Array.from(drumBytes));
   });
 
   it('supports zero-config fallback playback cleanly when no .sf2 is loaded', async () => {

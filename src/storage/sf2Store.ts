@@ -7,6 +7,49 @@ export type Sf2Slot = 'master' | 'drums' | 'bass' | 'keys';
 export const SF2_SLOTS: readonly Sf2Slot[] = ['master', 'drums', 'bass', 'keys'];
 export const SF2_RAM_WARNING_BYTES = 200 * 1024 * 1024; // 200 MB iPad Safari RAM guard
 
+export interface Sf2PresetSelection {
+  bank: number;
+  program: number;
+  name?: string;
+}
+
+export interface Sf2FileValidationResult {
+  ok: boolean;
+  error?: string;
+}
+
+const ARCHIVE_EXTENSIONS = ['.7z', '.zip', '.rar', '.tar', '.gz', '.tgz'];
+const VALID_SF2_EXTENSIONS = ['.sf2', '.sf3'];
+
+/**
+ * Validates an uploaded SoundFont filename before attempting to save/load it.
+ * Rejects compressed archives (.7z, .zip, .rar, .tar, .gz, .tgz) with a clear
+ * instruction to extract the .sf2 / .sf3 file first on iPad.
+ */
+export function validateSf2FileName(fileName: string): Sf2FileValidationResult {
+  const trimmed = fileName.trim();
+  const baseName = trimmed.split(/[/\\]/).pop() ?? trimmed;
+  const lower = baseName.toLowerCase();
+
+  for (const ext of ARCHIVE_EXTENSIONS) {
+    if (lower.endsWith(ext)) {
+      return {
+        ok: false,
+        error: `"${baseName}" is a compressed archive (${ext}). Please extract the .sf2 or .sf3 file first (e.g. in iPad Files app) before loading.`,
+      };
+    }
+  }
+
+  if (VALID_SF2_EXTENSIONS.some((ext) => lower.endsWith(ext))) {
+    return { ok: true };
+  }
+
+  return {
+    ok: false,
+    error: `"${baseName}" is not a valid SoundFont file. Please select an extracted .sf2 or .sf3 file.`,
+  };
+}
+
 function slotKey(slot: Sf2Slot): string {
   return slot === 'master' ? ACTIVE_KEY : `slot-${slot}`;
 }
@@ -16,6 +59,7 @@ export interface Sf2Metadata {
   name: string;
   size: number;
   updatedAt: number;
+  selectedPreset?: Sf2PresetSelection;
 }
 
 export interface Sf2Record extends Sf2Metadata {
@@ -45,7 +89,8 @@ function openDatabase(): Promise<IDBDatabase> {
 export async function saveSf2(
   name: string,
   data: ArrayBuffer,
-  slot: Sf2Slot = 'master'
+  slot: Sf2Slot = 'master',
+  selectedPreset?: Sf2PresetSelection
 ): Promise<Sf2Metadata> {
   const db = await openDatabase();
   const copy = data.slice(0);
@@ -56,6 +101,7 @@ export async function saveSf2(
     size: copy.byteLength,
     data: copy,
     updatedAt: Date.now(),
+    ...(selectedPreset ? { selectedPreset } : {}),
   };
 
   return new Promise((resolve, reject) => {
@@ -69,11 +115,55 @@ export async function saveSf2(
         name: record.name,
         size: record.size,
         updatedAt: record.updatedAt,
+        ...(record.selectedPreset ? { selectedPreset: record.selectedPreset } : {}),
       });
     };
     tx.onerror = () => {
       db.close();
       reject(tx.error ?? new Error('Failed to save SoundFont to IndexedDB.'));
+    };
+  });
+}
+
+export async function updateSf2SelectedPreset(
+  slot: Sf2Slot,
+  selectedPreset: Sf2PresetSelection | undefined
+): Promise<Sf2Metadata | null> {
+  const existing = await loadSf2(slot);
+  if (!existing) return null;
+
+  const db = await openDatabase();
+  const updated: Sf2Record = {
+    ...existing,
+    updatedAt: Date.now(),
+  };
+  if (selectedPreset) {
+    updated.selectedPreset = {
+      bank: selectedPreset.bank,
+      program: selectedPreset.program,
+      ...(selectedPreset.name !== undefined ? { name: selectedPreset.name } : {}),
+    };
+  } else {
+    delete updated.selectedPreset;
+  }
+
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const store = tx.objectStore(STORE_NAME);
+    store.put(updated);
+    tx.oncomplete = () => {
+      db.close();
+      resolve({
+        slot: updated.slot ?? slot,
+        name: updated.name,
+        size: updated.size,
+        updatedAt: updated.updatedAt,
+        ...(updated.selectedPreset ? { selectedPreset: updated.selectedPreset } : {}),
+      });
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error ?? new Error('Failed to update SoundFont preset selection.'));
     };
   });
 }
@@ -106,6 +196,7 @@ export async function getSf2Metadata(
     name: record.name,
     size: record.size,
     updatedAt: record.updatedAt,
+    ...(record.selectedPreset ? { selectedPreset: record.selectedPreset } : {}),
   };
 }
 

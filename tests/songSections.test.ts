@@ -81,4 +81,50 @@ describe('Song Sections & Continuous Song MIDI Export (TASK-004)', () => {
     const singleNtrks = (singleBytes[10] << 8) | singleBytes[11];
     expect(singleNtrks).toBe(2);
   });
+
+  it('maps every bar index continuously across multi-section spans for default Song Mode (TASK-006)', () => {
+    const starter = createStarterSections(preset, '6/8');
+    // Mixed-length arrangement: Intro (4) + Verse (8) + Chorus (4) = 16 bars
+    const sections = [
+      starter[0],
+      { ...starter[1], bars: 8 as const, chords: [...starter[1].chords, ...starter[1].chords] },
+      starter[2],
+    ];
+    const total = getTotalSongBars(sections);
+    expect(total).toBe(16);
+
+    const seenSections: string[] = [];
+    for (let bar = 0; bar < total; bar++) {
+      const hit = getSectionAtBar(sections, bar);
+      expect(hit).not.toBeNull();
+      seenSections.push(hit!.section.name);
+      if (bar < 4) {
+        expect(hit!.sectionIndex).toBe(0);
+        expect(hit!.localBar).toBe(bar);
+      } else if (bar < 12) {
+        expect(hit!.sectionIndex).toBe(1);
+        expect(hit!.localBar).toBe(bar - 4);
+      } else {
+        expect(hit!.sectionIndex).toBe(2);
+        expect(hit!.localBar).toBe(bar - 12);
+      }
+    }
+    expect(seenSections.filter((n) => n === 'Intro')).toHaveLength(4);
+    expect(seenSections.filter((n) => n === 'Verse')).toHaveLength(8);
+    expect(seenSections.filter((n) => n === 'Chorus')).toHaveLength(4);
+
+    const seq = buildSongSequence(sections, {
+      timeSig: '6/8',
+      bpm: 120,
+      halfTime: false,
+      key: 'C',
+      swing: 12,
+      humanize: 0,
+      bass: preset.bass68,
+      synth: preset.synth68,
+      bassPatch: 'finger-bass',
+      keysPatch: 'clean-guitar',
+    });
+    expect(seq.totalTicks).toBe(getTicksPerBar('6/8') * total);
+  });
 });

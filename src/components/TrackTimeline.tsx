@@ -15,6 +15,11 @@ import {
   KeysPatchId,
   TimeSignature,
 } from '../data/styleDna';
+import {
+  getSectionAtBar,
+  PlaybackMode,
+  SongSection,
+} from '../data/songSections';
 import type {
   GeneratedSequence,
   ScheduledNoteEvent,
@@ -26,7 +31,7 @@ import type { AudioLoopMetadata } from '../storage/audioLoopStore';
 
 interface TrackTimelineProps {
   timeSig: TimeSignature;
-  bars: 4 | 8 | 16;
+  bars: number;
   chords: string[];
   sequence: GeneratedSequence;
   mixer: Record<TrackId, TrackMixerState>;
@@ -42,6 +47,11 @@ interface TrackTimelineProps {
   audioLoopMeta: AudioLoopMetadata | null;
   audioLoopMixer: AudioLoopMixerState;
   audioLoopLoading: boolean;
+  playbackMode?: PlaybackMode;
+  sections?: SongSection[];
+  activeSectionId?: string;
+  songBar?: number;
+  onSelectSection?: (sectionId: string) => void;
   onSelectTrack: (track: TrackId) => void;
   onEditChordBar?: (barIndex: number) => void;
   onChangeTrackMixer: (track: TrackId, patch: Partial<TrackMixerState>) => void;
@@ -249,6 +259,11 @@ export function TrackTimeline({
   audioLoopMeta,
   audioLoopMixer,
   audioLoopLoading,
+  playbackMode = 'loop',
+  sections,
+  activeSectionId,
+  songBar,
+  onSelectSection,
   onSelectTrack,
   onEditChordBar,
   onChangeTrackMixer,
@@ -258,11 +273,16 @@ export function TrackTimeline({
   onChangeAudioLoopMixer,
 }: TrackTimelineProps) {
   const audioInputRef = useRef<HTMLInputElement | null>(null);
+  const isSongMode = playbackMode === 'song' && Boolean(sections && sections.length > 0);
   const stepsPerBar = sequence.stepsPerBar;
   const totalSteps = bars * stepsPerBar;
+  const effectivePlayheadBar = isSongMode ? (songBar ?? currentBar) : currentBar;
   const playheadPct =
     totalSteps > 0
-      ? Math.max(0, Math.min(100, ((currentBar * stepsPerBar + currentStep) / totalSteps) * 100))
+      ? Math.max(
+          0,
+          Math.min(100, ((effectivePlayheadBar * stepsPerBar + currentStep) / totalSteps) * 100)
+        )
       : 0;
 
   const eventsByTrackBar: Record<TrackId, ScheduledNoteEvent[][]> = {
@@ -277,8 +297,28 @@ export function TrackTimeline({
   }
 
   const barIndices = Array.from({ length: bars }, (_, i) => i);
-  const laneMinWidthClass =
-    bars === 4 ? 'w-full' : bars === 8 ? 'min-w-[840px]' : 'min-w-[1640px]';
+  const laneMinWidthStyle: CSSProperties | undefined =
+    bars <= 4 ? undefined : { minWidth: `${Math.max(840, bars * 108)}px` };
+
+  const sectionSpans: Array<{
+    section: SongSection;
+    index: number;
+    startBar: number;
+    endBar: number;
+  }> = [];
+  if (isSongMode && sections) {
+    let cursor = 0;
+    for (let i = 0; i < sections.length; i++) {
+      const s = sections[i];
+      sectionSpans.push({
+        section: s,
+        index: i,
+        startBar: cursor,
+        endBar: cursor + s.bars - 1,
+      });
+      cursor += s.bars;
+    }
+  }
 
   const getPatchCaption = (id: TrackId): string => {
     if (id === 'drums') return engineMode === 'SF2' ? 'SF2 Drum Kit' : 'Acoustic Kit';
@@ -294,14 +334,20 @@ export function TrackTimeline({
       <div className="flex w-full min-w-0">
         {/* Slim Sticky Left Track Headers */}
         <div className="w-[218px] shrink-0 border-r border-white/[0.08] bg-[#14161B] sm:w-[236px] lg:w-[252px]">
-          {/* Header corner spacer aligned to bar ruler */}
-          <div className="flex h-8 items-center justify-between border-b border-white/[0.08] bg-[#181A20] px-2.5">
-            <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#9BA1AE]">
-              Tracks
-            </span>
-            <span className="font-lcd text-[10px] text-[#9BA1AE]">
-              {timeSig} · {bars}B
-            </span>
+          {/* Header corner spacer aligned to bar ruler (+ section strip in Song Mode) */}
+          <div
+            className={`flex flex-col justify-end border-b border-white/[0.08] bg-[#181A20] px-2.5 ${
+              isSongMode ? 'h-14 pb-1.5' : 'h-8 justify-center'
+            }`}
+          >
+            <div className="flex w-full items-center justify-between">
+              <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#9BA1AE]">
+                Tracks
+              </span>
+              <span className="font-lcd text-[10px] text-[#9BA1AE]">
+                {timeSig} · {bars}B
+              </span>
+            </div>
           </div>
 
           {TRACK_META.map((meta) => {
@@ -512,21 +558,66 @@ export function TrackTimeline({
 
         {/* Scrollable Right Bar Region Lanes */}
         <div className="studio-scroll min-w-0 flex-1 overflow-x-auto bg-[#0E0F12]">
-          <div className={`relative ${laneMinWidthClass}`}>
+          <div className="relative w-full" style={laneMinWidthStyle}>
+            {/* Song Mode Section Header Strip */}
+            {isSongMode && sectionSpans.length > 0 && (
+              <div
+                className="grid h-6 border-b border-white/[0.06] bg-[#14161B]"
+                style={{ gridTemplateColumns: `repeat(${bars}, minmax(0, 1fr))` }}
+              >
+                {sectionSpans.map((span) => {
+                  const isActiveSec = activeSectionId === span.section.id;
+                  return (
+                    <button
+                      key={`sec-label-${span.section.id}`}
+                      type="button"
+                      data-testid={`timeline-section-label-${span.index}`}
+                      onClick={() => onSelectSection?.(span.section.id)}
+                      style={{ gridColumn: `span ${span.section.bars} / span ${span.section.bars}` }}
+                      className={`flex min-w-0 items-center justify-between gap-1 border-r border-white/15 px-2 text-left transition last:border-r-0 ${
+                        isActiveSec
+                          ? 'bg-[#9D6FE8]/18 text-[#E9D5FF]'
+                          : 'text-[#9BA1AE] hover:bg-white/[0.04] hover:text-[#F8FAFC]'
+                      }`}
+                    >
+                      <span className="inline-flex min-w-0 items-center gap-1.5">
+                        <span
+                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                            isActiveSec ? 'bg-[#9D6FE8]' : 'bg-white/25'
+                          }`}
+                        />
+                        <span className="truncate text-[10px] font-bold tracking-wide">
+                          {span.section.name}
+                        </span>
+                      </span>
+                      <span className="font-lcd shrink-0 text-[9px] opacity-80">
+                        {span.startBar + 1}–{span.endBar + 1}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             {/* Bar Ruler */}
             <div
               className="grid h-8 border-b border-white/[0.08] bg-[#181A20]"
               style={{ gridTemplateColumns: `repeat(${bars}, minmax(0, 1fr))` }}
             >
               {barIndices.map((barIdx) => {
-                const isActiveBar = isPlaying && currentBar === barIdx;
-                const isFillBar = (barIdx + 1) % 4 === 0 && autoFill && humanize > 0;
+                const secHit = isSongMode && sections ? getSectionAtBar(sections, barIdx) : null;
+                const localBar = secHit ? secHit.localBar : barIdx;
+                const secAutoFill = secHit ? secHit.section.autoFill : autoFill;
+                const isActiveBar = isPlaying && effectivePlayheadBar === barIdx;
+                const isFillBar = (localBar + 1) % 4 === 0 && secAutoFill && humanize > 0;
+                const isSectionBoundary =
+                  isSongMode && secHit ? secHit.localBar === 0 && barIdx > 0 : false;
                 return (
                   <div
                     key={`ruler-bar-${barIdx}`}
                     className={`font-lcd flex items-center justify-between border-r border-white/[0.06] px-2 text-[11px] font-bold last:border-r-0 ${
-                      isActiveBar ? 'bg-[#22C55E]/15 text-[#22C55E]' : 'text-[#9BA1AE]'
-                    }`}
+                      isSectionBoundary ? 'border-l border-l-white/20' : ''
+                    } ${isActiveBar ? 'bg-[#22C55E]/15 text-[#22C55E]' : 'text-[#9BA1AE]'}`}
                   >
                     <span>Bar {barIdx + 1}</span>
                     {isFillBar && (
@@ -554,11 +645,18 @@ export function TrackTimeline({
                   }}
                 >
                   {barIndices.map((barIdx) => {
-                    const chordSymbol = chords[barIdx % Math.max(1, chords.length)] ?? 'Imaj7';
+                    const secHit = isSongMode && sections ? getSectionAtBar(sections, barIdx) : null;
+                    const localBar = secHit ? secHit.localBar : barIdx;
+                    const sectionChords = secHit ? secHit.section.chords : chords;
+                    const chordSymbol =
+                      sectionChords[localBar % Math.max(1, sectionChords.length)] ?? 'Imaj7';
+                    const secAutoFill = secHit ? secHit.section.autoFill : autoFill;
                     const isFillBar =
-                      meta.id === 'drums' && (barIdx + 1) % 4 === 0 && autoFill && humanize > 0;
+                      meta.id === 'drums' && (localBar + 1) % 4 === 0 && secAutoFill && humanize > 0;
                     const barEvents = eventsByTrackBar[meta.id][barIdx];
-                    const isCurrentBar = isPlaying && currentBar === barIdx;
+                    const isCurrentBar = isPlaying && effectivePlayheadBar === barIdx;
+                    const isInActiveSection =
+                      isSongMode && secHit ? secHit.section.id === activeSectionId : isSelected;
 
                     return (
                       <button
@@ -566,8 +664,11 @@ export function TrackTimeline({
                         type="button"
                         aria-label={`${meta.name} Bar ${barIdx + 1}${meta.id !== 'drums' ? ` ${chordSymbol}` : ''}`}
                         onClick={() => {
+                          if (isSongMode && secHit && onSelectSection) {
+                            onSelectSection(secHit.section.id);
+                          }
                           if (meta.id !== 'drums' && onEditChordBar) {
-                            onEditChordBar(barIdx);
+                            onEditChordBar(localBar);
                           } else {
                             onSelectTrack(meta.id);
                           }
@@ -575,7 +676,7 @@ export function TrackTimeline({
                         style={{
                           backgroundColor: meta.regionBg,
                           borderColor:
-                            isSelected || isCurrentBar
+                            isCurrentBar || (isSelected && isInActiveSection)
                               ? meta.regionActiveBorder
                               : meta.regionBorder,
                         }}
@@ -598,7 +699,13 @@ export function TrackTimeline({
                           </span>
                           {isFillBar && (
                             <span
-                              data-testid={barIdx === 3 ? 'bar4-fill-badge' : undefined}
+                              data-testid={
+                                (isSongMode && secHit
+                                  ? secHit.section.id === activeSectionId && localBar === 3
+                                  : barIdx === 3)
+                                  ? 'bar4-fill-badge'
+                                  : undefined
+                              }
                               className="font-lcd shrink-0 rounded bg-[#D9912A] px-1 py-0 text-[9px] font-bold text-[#0E0F12]"
                             >
                               FILL
@@ -622,6 +729,17 @@ export function TrackTimeline({
                 </div>
               );
             })}
+
+            {/* Continuous Vertical Section Dividers in Song Mode */}
+            {isSongMode &&
+              sectionSpans.slice(1).map((span) => (
+                <div
+                  key={`sec-divider-${span.section.id}`}
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-0 bottom-0 z-10 w-px bg-white/20"
+                  style={{ left: `${(span.startBar / Math.max(1, bars)) * 100}%` }}
+                />
+              ))}
 
             {/* 4th Track Lane: Live Audio Loop Waveform / Drop Prompt */}
             <div className="min-h-[104px] border-t border-white/[0.08] p-1.5">

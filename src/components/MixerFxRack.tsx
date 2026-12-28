@@ -6,16 +6,19 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  Volume2,
   Waves,
+  X,
 } from 'lucide-react';
 import { GROOVE_FEEL_OPTIONS, GrooveFeelId } from '../audio/humanizer';
-import type { EngineMode } from '../audio/soundEngine';
+import type { EngineMode, Sf2PresetOption } from '../audio/soundEngine';
 import {
   formatByteSize,
   getTotalSf2Bytes,
   SF2_RAM_WARNING_BYTES,
   Sf2Metadata,
   Sf2Slot,
+  validateSf2FileName,
 } from '../storage/sf2Store';
 import { RotaryDial } from './RotaryDial';
 
@@ -38,6 +41,11 @@ interface MixerFxRackProps {
   sf2MetaBySlot: Record<Sf2Slot, Sf2Metadata | null>;
   sf2LoadingSlot: Sf2Slot | null;
   sf2StatusBySlot: Partial<Record<Sf2Slot, string>>;
+  sf2PresetsBySlot: Record<Sf2Slot, Sf2PresetOption[]>;
+  sf2UploadError: string | null;
+  onSf2UploadError: (message: string | null) => void;
+  onSelectSf2Preset: (slot: Sf2Slot, preset: Sf2PresetOption) => void;
+  onPreviewSf2Slot: (slot: Sf2Slot) => void;
   onLoadSf2File: (file: File, slot: Sf2Slot) => void;
   onClearSf2: (slot: Sf2Slot) => void;
 }
@@ -113,6 +121,11 @@ export function MixerFxRack({
   sf2MetaBySlot,
   sf2LoadingSlot,
   sf2StatusBySlot,
+  sf2PresetsBySlot,
+  sf2UploadError,
+  onSf2UploadError,
+  onSelectSf2Preset,
+  onPreviewSf2Slot,
   onLoadSf2File,
   onClearSf2,
 }: MixerFxRackProps) {
@@ -380,6 +393,27 @@ export function MixerFxRack({
             </span>
           </div>
 
+          {sf2UploadError && (
+            <div
+              data-testid="sf2-upload-error"
+              role="alert"
+              className="mb-2.5 flex items-start justify-between gap-2 rounded-xl border border-rose-500/45 bg-rose-500/12 px-3 py-2 text-[11px] text-rose-200"
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                <span>{sf2UploadError}</span>
+              </div>
+              <button
+                type="button"
+                aria-label="Dismiss SF2 upload error"
+                onClick={() => onSf2UploadError(null)}
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-rose-300 transition hover:bg-rose-500/20"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
           {showRamWarning && (
             <div
               data-testid="sf2-ram-warning"
@@ -399,6 +433,27 @@ export function MixerFxRack({
               const meta = sf2MetaBySlot[def.slot];
               const isLoading = sf2LoadingSlot === def.slot;
               const status = sf2StatusBySlot[def.slot];
+              const presets = sf2PresetsBySlot[def.slot] ?? [];
+              const savedPreset = meta?.selectedPreset;
+
+              const presetOptions: Sf2PresetOption[] =
+                presets.length > 0
+                  ? presets
+                  : savedPreset
+                  ? [
+                      {
+                        bank: savedPreset.bank,
+                        program: savedPreset.program,
+                        name: savedPreset.name ?? `Preset ${savedPreset.program}`,
+                      },
+                    ]
+                  : [];
+
+              const selectedValue = savedPreset
+                ? `${savedPreset.bank}:${savedPreset.program}`
+                : presetOptions.length > 0
+                ? `${presetOptions[0].bank}:${presetOptions[0].program}`
+                : '';
 
               return (
                 <div
@@ -426,7 +481,15 @@ export function MixerFxRack({
                       className="hidden"
                       onChange={(e) => {
                         const file = e.target.files?.[0];
-                        if (file) onLoadSf2File(file, def.slot);
+                        if (file) {
+                          const check = validateSf2FileName(file.name);
+                          if (!check.ok) {
+                            onSf2UploadError(check.error ?? 'Unsupported SoundFont file.');
+                          } else {
+                            onSf2UploadError(null);
+                            onLoadSf2File(file, def.slot);
+                          }
+                        }
                         e.target.value = '';
                       }}
                     />
@@ -440,6 +503,16 @@ export function MixerFxRack({
                       <Upload className={`h-3.5 w-3.5 shrink-0 ${def.accentClass}`} />
                       <span>{isLoading ? 'Loading…' : 'Load'}</span>
                     </button>
+                    <button
+                      type="button"
+                      data-testid={`sf2-preview-${def.slot}`}
+                      aria-label={`Preview ${def.label}`}
+                      onClick={() => onPreviewSf2Slot(def.slot)}
+                      className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1 rounded-lg border border-white/[0.08] bg-[#181A20] px-2.5 text-[11px] font-semibold text-[#E4E4E7] transition hover:border-white/25 hover:text-white active:scale-95"
+                    >
+                      <Volume2 className={`h-3.5 w-3.5 shrink-0 ${def.accentClass}`} />
+                      <span>Preview</span>
+                    </button>
                     {meta && (
                       <button
                         type="button"
@@ -451,6 +524,45 @@ export function MixerFxRack({
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
                     )}
+                  </div>
+
+                  {/* Preset / Bank selector */}
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      data-testid={`sf2-preset-select-${def.slot}`}
+                      aria-label={`${def.label} preset and bank`}
+                      value={selectedValue}
+                      disabled={presetOptions.length === 0}
+                      onChange={(e) => {
+                        const [bankStr, progStr] = e.target.value.split(':');
+                        const bank = Number(bankStr);
+                        const program = Number(progStr);
+                        const found = presetOptions.find(
+                          (p) => p.bank === bank && p.program === program
+                        );
+                        if (found) onSelectSf2Preset(def.slot, found);
+                      }}
+                      className="font-lcd min-h-[44px] w-full min-w-0 rounded-lg border border-white/[0.08] bg-[#14161B] px-2 text-[11px] text-[#E4E4E7] outline-none transition focus:border-white/30 disabled:opacity-55"
+                    >
+                      {presetOptions.length === 0 ? (
+                        <option value="">Built-in fallback</option>
+                      ) : (
+                        presetOptions.map((p) => {
+                          const label = `B${String(p.bank).padStart(3, '0')}:P${String(
+                            p.program
+                          ).padStart(3, '0')} · ${p.name}`;
+                          return (
+                            <option
+                              key={`${p.bank}:${p.program}`}
+                              value={`${p.bank}:${p.program}`}
+                              className="bg-[#14161B] text-[#F8FAFC]"
+                            >
+                              {label}
+                            </option>
+                          );
+                        })
+                      )}
+                    </select>
                   </div>
 
                   <div className="flex items-center justify-between gap-2 text-[10px]">
