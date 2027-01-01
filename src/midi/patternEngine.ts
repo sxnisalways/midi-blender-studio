@@ -23,9 +23,11 @@ import {
   KeysStyleId,
   MicroTimingProfile,
   MusicalKey,
+  ParsedChord,
   parseRomanChord,
   PPQN,
   resolveBassMidi,
+  splitBarChords,
   SynthStep,
   TICKS_PER_STEP,
   TimeSignature,
@@ -195,16 +197,30 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
       : keysStyleProfile.steps44
     : config.synth;
 
-  const parsedChords = Array.from({ length: config.bars }, (_, bar) => {
-    const chordSymbol = config.chords[bar % config.chords.length] ?? 'Imaj7';
-    return parseRomanChord(chordSymbol, config.key);
+  const barParsedSlots: ParsedChord[][] = Array.from({ length: config.bars }, (_, bar) => {
+    const chordEntry = config.chords[bar % Math.max(1, config.chords.length)] ?? 'Imaj7';
+    const symbols = splitBarChords(chordEntry);
+    const safeSymbols = symbols.length > 0 ? symbols : ['Imaj7'];
+    return safeSymbols.map((sym) => parseRomanChord(sym, config.key));
   });
 
-  const voiceLedChords =
-    config.smoothVoiceLeading === false
-      ? parsedChords.map((c) => c.voicingMidi)
-      : voiceLeadProgression(parsedChords);
+  const flatParsedChords: ParsedChord[] = [];
+  const barSlotRanges: Array<{ start: number; count: number }> = [];
+  for (const slots of barParsedSlots) {
+    barSlotRanges.push({ start: flatParsedChords.length, count: slots.length });
+    for (const c of slots) flatParsedChords.push(c);
+  }
 
+  const flatVoiceLed =
+    config.smoothVoiceLeading === false
+      ? flatParsedChords.map((c) => c.voicingMidi)
+      : voiceLeadProgression(flatParsedChords);
+
+  const barVoiceLedSlots: number[][][] = barSlotRanges.map(({ start, count }) =>
+    flatVoiceLed.slice(start, start + count)
+  );
+
+  const halfStep = Math.floor(stepsPerBar / 2);
   const fillSpecs = getBar4FillSpecs(config.timeSig);
   const ghostCandidateSteps =
     config.timeSig === '6/8' ? [4, 5, 9, 11] : [3, 7, 9, 15];
@@ -213,8 +229,10 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
   let strumTriggerIdx = 0;
 
   for (let bar = 0; bar < config.bars; bar++) {
-    const chord = parsedChords[bar];
+    const barSlots = barParsedSlots[bar];
+    const isSplitBar = barSlots.length === 2;
     const barStartTick = bar * ticksPerBar;
+    const halfBarTick = barStartTick + halfStep * ticksPerStep;
     const isPhraseStart = bar % 4 === 0;
     const isPhraseEnd = (bar + 1) % 4 === 0;
     const applyBar4Fill = h > 0 && autoFill && isPhraseEnd;
@@ -486,11 +504,31 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
           : null;
       });
 
+      // Guaranteed half-bar re-trigger on split bars unless explicitly muted by custom mask
+      const bassHalfMuted = hasBassMask && (config.bassRhythmMask![halfStep] ?? 0) <= 0;
+      if (isSplitBar && !bassHalfMuted) {
+        const halfExisting = barBassSteps[halfStep];
+        if (!halfExisting || halfExisting.degree === null || halfExisting.velocity <= 0) {
+          const refStep =
+            effectiveBassSteps[0] && effectiveBassSteps[0].degree !== null && effectiveBassSteps[0].velocity > 0
+              ? effectiveBassSteps[0]
+              : effectiveBassSteps.find((s) => s.degree !== null && s.velocity > 0);
+          barBassSteps[halfStep] = {
+            degree: 1,
+            octaveOffset: 0,
+            velocity: refStep?.velocity && refStep.velocity > 0 ? refStep.velocity : 96,
+            gateSteps: Math.max(1, Math.min(refStep?.gateSteps ?? 2, stepsPerBar - halfStep)),
+          };
+        }
+      }
+
       for (let step = 0; step < stepsPerBar; step++) {
         const bassStep = barBassSteps[step];
         if (!bassStep || bassStep.degree === null || bassStep.velocity <= 0) continue;
 
-        const midiNote = resolveBassMidi(bassStep, chord);
+        const isFirstHalfSplit = isSplitBar && step < halfStep;
+        const slotChord = barSlots[isSplitBar && step >= halfStep ? 1 : 0];
+        const midiNote = resolveBassMidi(bassStep, slotChord);
         if (midiNote === null) continue;
 
         const phraseProgress = h > 0 ? ((bar % 4) * stepsPerBar + step) / (4 * stepsPerBar) : 0;
@@ -516,7 +554,11 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
         const rawStartTick = barStartTick + step * ticksPerStep + swingTicks + hum.totalOffsetTicks;
         const startTick = Math.max(0, Math.min(totalTicks - 10, rawStartTick));
         const gate = Math.max(1, bassStep.gateSteps ?? 2);
-        const durationTicks = Math.max(40, Math.min(totalTicks - startTick, gate * ticksPerStep - 12));
+        let durationTicks = Math.max(40, Math.min(totalTicks - startTick, gate * ticksPerStep - 12));
+        if (isFirstHalfSplit) {
+          const releaseGapTicks = h > 0 ? msToTicks(30 + 30 * h, effectiveBpm, ppqn) : 12;
+          durationTicks = Math.max(20, Math.min(durationTicks, halfBarTick - releaseGapTicks - startTick));
+        }
 
         events.push({
           track: 'bass',
@@ -538,7 +580,8 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
       // Bass Articulation: low-velocity passing / approach note on last step before chord change
       if (config.humanize >= 35) {
         const lastStep = stepsPerBar - 1;
-        const nextChord = parsedChords[(bar + 1) % config.bars];
+        const lastSlotChord = barSlots[isSplitBar ? 1 : 0];
+        const nextBarFirstChord = barParsedSlots[(bar + 1) % config.bars][0];
         const maskedOutLastStep =
           hasBassMask && (config.bassRhythmMask![lastStep] ?? 0) <= 0;
         const lastStepOccupied =
@@ -546,12 +589,12 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
           barBassSteps[lastStep]!.degree !== null &&
           barBassSteps[lastStep]!.velocity > 0;
 
-        if (!maskedOutLastStep && !lastStepOccupied && nextChord.bassMidi !== chord.bassMidi) {
+        if (!maskedOutLastStep && !lastStepOccupied && nextBarFirstChord.bassMidi !== lastSlotChord.bassMidi) {
           const approachMidi = Math.round(
             clamp(
-              nextChord.bassMidi > chord.bassMidi
-                ? nextChord.bassMidi - 1
-                : nextChord.bassMidi + 1,
+              nextBarFirstChord.bassMidi > lastSlotChord.bassMidi
+                ? nextBarFirstChord.bassMidi - 1
+                : nextBarFirstChord.bassMidi + 1,
               28,
               64
             )
@@ -634,25 +677,57 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
         return styleStep && styleStep.trigger && styleStep.velocity > 0 ? styleStep : null;
       });
 
+      // Guaranteed half-bar re-trigger on split bars unless explicitly muted by custom mask
+      const keysHalfMuted = hasKeysMask && (config.keysRhythmMask![halfStep] ?? 0) <= 0;
+      if (isSplitBar && !keysHalfMuted) {
+        const halfExisting = barSynthSteps[halfStep];
+        if (!halfExisting || !halfExisting.trigger || halfExisting.velocity <= 0) {
+          const refStep = effectiveSynthSteps[0]?.trigger && effectiveSynthSteps[0].velocity > 0
+            ? effectiveSynthSteps[0]
+            : effectiveSynthSteps.find((s) => s.trigger && s.velocity > 0);
+          barSynthSteps[halfStep] = {
+            trigger: true,
+            velocity: refStep?.velocity && refStep.velocity > 0 ? refStep.velocity : 86,
+            gateSteps: Math.max(
+              1,
+              Math.min(refStep?.gateSteps ?? (stepsPerBar - halfStep), stepsPerBar - halfStep)
+            ),
+            voiceMode: refStep?.voiceMode ?? 'chord',
+            ...(refStep?.hand ? { hand: refStep.hand } : isTwoHandStyle ? { hand: 'both' } : {}),
+          };
+        }
+      }
+
       const triggeredSteps: number[] = [];
       for (let s = 0; s < stepsPerBar; s++) {
         if (barSynthSteps[s]) triggeredSteps.push(s);
       }
 
-      const fullChordNotes = voiceLedChords[bar];
-      const lowestUpper = fullChordNotes[0] ?? 60;
-      const lhRoot = Math.max(36, Math.min(59, lowestUpper - 12));
-      const lhFifth = Math.max(36, Math.min(64, lhRoot + 7));
-      const rhNotes =
-        config.keysStyle === 'dream-sparkle'
-          ? fullChordNotes.map((n) => Math.min(88, n + 12))
-          : fullChordNotes;
       const arpWaveOrder = [0, 2, 1, 3, 2, 1];
       let arpCounter = 0;
 
       for (let step = 0; step < stepsPerBar; step++) {
         const synthStep = barSynthSteps[step];
         if (!synthStep || !synthStep.trigger || synthStep.velocity <= 0) continue;
+
+        const slotIdx = isSplitBar && step >= halfStep ? 1 : 0;
+        const isFirstHalfSplit = isSplitBar && step < halfStep;
+        const slotChord = barSlots[slotIdx];
+        const fullChordNotes = barVoiceLedSlots[bar][slotIdx];
+        const lowestUpper = fullChordNotes[0] ?? 60;
+        let lhRoot = Math.max(36, Math.min(59, lowestUpper - 12));
+        if (slotChord.bassSemitone !== undefined) {
+          const bassPc = ((slotChord.bassSemitone % 12) + 12) % 12;
+          let slashLh = 36 + bassPc;
+          while (slashLh < 40) slashLh += 12;
+          if (slashLh >= lowestUpper) slashLh -= 12;
+          lhRoot = Math.max(36, Math.min(59, slashLh));
+        }
+        const lhFifth = Math.max(36, Math.min(64, lhRoot + 7));
+        const rhNotes =
+          config.keysStyle === 'dream-sparkle'
+            ? fullChordNotes.map((n) => Math.min(88, n + 12))
+            : fullChordNotes;
 
         const strumDirection: StrumDirection =
           h > 0 && strumTriggerIdx % 2 === 1 ? 'up' : 'down';
@@ -704,7 +779,8 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
             ? barStartTick + nextTriggerStep * ticksPerStep
             : (bar + 1) * ticksPerBar;
         const releaseGapMs = 30 + 30 * h;
-        const releaseGapTicks = h > 0 ? msToTicks(releaseGapMs, effectiveBpm, ppqn) : 0;
+        const releaseGapTicks =
+          h > 0 ? msToTicks(releaseGapMs, effectiveBpm, ppqn) : isFirstHalfSplit ? 12 : 0;
 
         noteEntries.forEach(({ midiNote, velScale }, idx) => {
           const scaledBaseVel = Math.round(clamp(synthStep.velocity * velScale, 28, 127));
@@ -734,9 +810,12 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
             40,
             Math.min(totalTicks - startTick, gate * ticksPerStep - 16)
           );
-          if (h > 0) {
-            const capped = nextChangeTick - releaseGapTicks - startTick;
-            durationTicks = Math.max(40, Math.min(durationTicks, capped));
+          if (h > 0 || isFirstHalfSplit) {
+            const capTarget = isFirstHalfSplit
+              ? Math.min(nextChangeTick, halfBarTick)
+              : nextChangeTick;
+            const capped = capTarget - releaseGapTicks - startTick;
+            durationTicks = Math.max(20, Math.min(durationTicks, capped));
           }
 
           events.push({

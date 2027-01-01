@@ -152,9 +152,12 @@ export function SongBuilderModal({
               aria-label="Base chord progression"
               value={chordInput}
               onChange={(e) => setChordInput(e.target.value)}
-              placeholder="| Cmaj7 | Am7 | Fmaj7 | G6 |"
+              placeholder="G D/F# | Em7 D | C Bm | Am D"
               className="font-lcd min-h-[44px] w-full rounded-xl border border-white/[0.1] bg-[#191B21] px-3 text-xs text-[#F8FAFC] placeholder:text-[#71717A] focus:border-[#9D6FE8] focus:outline-none"
             />
+            <p className="font-lcd text-[10px] text-[#8C93A3]">
+              Use | for 2 chords/bar (e.g. G D/F# | Em7 D | C Bm | Am D)
+            </p>
             {statusNote && (
               <p
                 data-testid="song-builder-suggest-status"

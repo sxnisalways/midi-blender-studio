@@ -13,6 +13,7 @@ import {
   BassPatchId,
   KEYS_PATCHES,
   KeysPatchId,
+  splitBarChords,
   TimeSignature,
 } from '../data/styleDna';
 import {
@@ -660,6 +661,11 @@ export function TrackTimeline({
                     const sectionChords = secHit ? secHit.section.chords : chords;
                     const chordSymbol =
                       sectionChords[localBar % Math.max(1, sectionChords.length)] ?? 'Imaj7';
+                    const chordSlots = splitBarChords(chordSymbol);
+                    const isSplitChordBar = meta.id !== 'drums' && chordSlots.length === 2;
+                    const displayChordLabel = isSplitChordBar
+                      ? `${chordSlots[0]} · ${chordSlots[1]}`
+                      : chordSymbol;
                     const secAutoFill = secHit ? secHit.section.autoFill : autoFill;
                     const isFillBar =
                       meta.id === 'drums' && (localBar + 1) % 4 === 0 && secAutoFill && humanize > 0;
@@ -672,7 +678,7 @@ export function TrackTimeline({
                       <button
                         key={`${meta.id}-bar-${barIdx}`}
                         type="button"
-                        aria-label={`${meta.name} Bar ${barIdx + 1}${meta.id !== 'drums' ? ` ${chordSymbol}` : ''}`}
+                        aria-label={`${meta.name} Bar ${barIdx + 1}${meta.id !== 'drums' ? ` ${displayChordLabel}` : ''}`}
                         onClick={() => {
                           if (isSongMode && secHit && onSelectSection) {
                             onSelectSection(secHit.section.id);
@@ -705,7 +711,7 @@ export function TrackTimeline({
                           >
                             {meta.id === 'drums'
                               ? `BAR ${barIdx + 1} · ${barEvents.length} hits`
-                              : chordSymbol}
+                              : displayChordLabel}
                           </span>
                           {isFillBar && (
                             <span
@@ -724,7 +730,13 @@ export function TrackTimeline({
                         </div>
 
                         {/* Mini MIDI Hit/Note Preview */}
-                        <div className="min-h-0 flex-1 px-1.5 py-1">
+                        <div className="relative min-h-0 flex-1 px-1.5 py-1">
+                          {isSplitChordBar && (
+                            <div
+                              aria-hidden="true"
+                              className="pointer-events-none absolute top-0 bottom-0 left-1/2 z-10 w-px bg-white/25"
+                            />
+                          )}
                           <RegionMiniPreview
                             events={barEvents}
                             track={meta.id}

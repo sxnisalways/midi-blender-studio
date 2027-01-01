@@ -74,8 +74,8 @@ describe('Editable Chord Parser & Quick Paste (TASK-004)', () => {
   it('formats and splits chord parts cleanly', () => {
     expect(formatChordFromParts('C', 'maj')).toBe('C');
     expect(formatChordFromParts('A', 'm7')).toBe('Am7');
-    expect(splitChordParts('Cmaj7')).toEqual({ root: 'C', quality: 'maj7' });
-    expect(splitChordParts('F#m9')).toEqual({ root: 'Gb', quality: 'm9' });
-    expect(splitChordParts('Bbadd9')).toEqual({ root: 'Bb', quality: 'add9' });
+    expect(splitChordParts('Cmaj7')).toEqual({ root: 'C', quality: 'maj7', bass: '' });
+    expect(splitChordParts('F#m9')).toEqual({ root: 'Gb', quality: 'm9', bass: '' });
+    expect(splitChordParts('Bbadd9')).toEqual({ root: 'Bb', quality: 'add9', bass: '' });
   });
 });

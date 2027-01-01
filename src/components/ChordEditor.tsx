@@ -1,11 +1,14 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Check, ClipboardPaste, Sparkles, X } from 'lucide-react';
 import {
   CHORD_QUALITIES,
   CHORD_ROOTS,
+  formatBarChords,
   formatChordFromParts,
   MusicalKey,
   parseChordProgressionText,
+  SLASH_BASS_OPTIONS,
+  splitBarChords,
   splitChordParts,
   suggestChordsForKey,
 } from '../data/styleDna';
@@ -33,10 +36,15 @@ export function ChordEditor({
 }: ChordEditorProps) {
   const [pasteText, setPasteText] = useState<string>('');
   const [suggestVariant, setSuggestVariant] = useState<number>(0);
+  const [activeHalfIndex, setActiveHalfIndex] = useState<0 | 1>(0);
   const [pasteFeedback, setPasteFeedback] = useState<{
     type: 'ok' | 'error';
     message: string;
   } | null>(null);
+
+  useEffect(() => {
+    setActiveHalfIndex(0);
+  }, [selectedBarIndex]);
 
   const visibleChords = Array.from(
     { length: bars },
@@ -44,24 +52,54 @@ export function ChordEditor({
   );
   const activeChordIdx = currentBar % Math.max(1, visibleChords.length);
 
+  const selectedBarEntry =
+    selectedBarIndex !== null ? visibleChords[selectedBarIndex] ?? '' : '';
+  const selectedBarSlots = selectedBarEntry ? splitBarChords(selectedBarEntry) : [];
+  const isSplitSelected = selectedBarSlots.length === 2;
+  const clampedHalfIndex: 0 | 1 = isSplitSelected ? activeHalfIndex : 0;
+  const editingSymbol = selectedBarSlots[clampedHalfIndex] ?? selectedBarSlots[0] ?? '';
+
   const editingParts =
-    selectedBarIndex !== null && visibleChords[selectedBarIndex]
-      ? splitChordParts(visibleChords[selectedBarIndex])
+    selectedBarIndex !== null && editingSymbol
+      ? splitChordParts(editingSymbol)
       : null;
+
+  const updateSelectedSlot = (nextChord: string) => {
+    if (selectedBarIndex === null) return;
+    if (!isSplitSelected) {
+      onUpdateChord(selectedBarIndex, nextChord);
+      return;
+    }
+    const nextSlots = [...selectedBarSlots];
+    nextSlots[clampedHalfIndex] = nextChord;
+    onUpdateChord(selectedBarIndex, formatBarChords(nextSlots));
+  };
+
+  const handleToggleSplit = () => {
+    if (selectedBarIndex === null || selectedBarSlots.length === 0) return;
+    if (isSplitSelected) {
+      onUpdateChord(selectedBarIndex, selectedBarSlots[0]);
+      setActiveHalfIndex(0);
+    } else {
+      const first = selectedBarSlots[0];
+      onUpdateChord(selectedBarIndex, formatBarChords([first, first]));
+      setActiveHalfIndex(1);
+    }
+  };
 
   const handleApplyPaste = () => {
     const parsed = parseChordProgressionText(pasteText);
     if (parsed.length === 0) {
       setPasteFeedback({
         type: 'error',
-        message: 'No valid chords found (try: | Cmaj7 | Am7 | Fmaj7 | G6 |)',
+        message: 'No valid chords found (try: G D/F# | Em7 D | C Bm | Am D)',
       });
       return;
     }
     onApplyChordList(parsed);
     setPasteFeedback({
       type: 'ok',
-      message: `Applied ${parsed.length} chord${parsed.length > 1 ? 's' : ''}`,
+      message: `Applied ${parsed.length} bar${parsed.length > 1 ? 's' : ''}`,
     });
     setTimeout(() => setPasteFeedback(null), 2400);
   };
@@ -98,6 +136,8 @@ export function ChordEditor({
         {visibleChords.map((chord, idx) => {
           const isCurrent = idx === activeChordIdx;
           const isEditing = selectedBarIndex === idx;
+          const slots = splitBarChords(chord);
+          const isSplit = slots.length === 2;
           return (
             <button
               key={`chord-chip-${idx}`}
@@ -113,32 +153,90 @@ export function ChordEditor({
                   : 'border-white/[0.09] bg-[#232326] text-[#E4E4E7] hover:border-white/25'
               }`}
             >
-              <span className="text-[9px] font-medium text-[#A1A1AA]">B{idx + 1}</span>
-              <span className="text-xs font-bold">{chord}</span>
+              <span className="text-[9px] font-medium text-[#A1A1AA]">
+                B{idx + 1}{isSplit ? ' ½+½' : ''}
+              </span>
+              {isSplit ? (
+                <span className="flex w-full items-center justify-center gap-1 text-[11px] font-bold leading-tight">
+                  <span className="truncate">{slots[0]}</span>
+                  <span className="text-white/30">|</span>
+                  <span className="truncate">{slots[1]}</span>
+                </span>
+              ) : (
+                <span className="text-xs font-bold">{chord}</span>
+              )}
             </button>
           );
         })}
       </div>
 
-      {/* Inline Root + Quality Chord Picker */}
+      {/* Inline Root + Quality + Split-Bar + Slash Bass Chord Picker */}
       {selectedBarIndex !== null && editingParts && (
         <div
           data-testid="chord-picker-popover"
           className="flex flex-col gap-2 rounded-xl border border-[#F59E0B]/40 bg-[#1C1C1E] p-2.5"
         >
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-lcd text-[11px] font-bold text-[#FBBF24]">
-              Editing Bar {selectedBarIndex + 1}: {visibleChords[selectedBarIndex]}
+              Editing Bar {selectedBarIndex + 1}:{' '}
+              {isSplitSelected ? `${selectedBarSlots[0]} | ${selectedBarSlots[1]}` : selectedBarEntry}
             </span>
-            <button
-              type="button"
-              aria-label="Close chord picker"
-              onClick={() => onSelectBarIndex(null)}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[#232326] text-[#A1A1AA] hover:text-white"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="chord-split-toggle"
+                aria-pressed={isSplitSelected}
+                onClick={handleToggleSplit}
+                className={`font-lcd min-h-[44px] rounded-lg border px-2.5 text-[11px] font-bold transition active:scale-95 ${
+                  isSplitSelected
+                    ? 'border-[#38BDF8] bg-[#38BDF8]/20 text-[#7DD3FC]'
+                    : 'border-white/[0.12] bg-[#232326] text-[#E4E4E7] hover:border-white/25'
+                }`}
+              >
+                Split Bar (½+½)
+              </button>
+              <button
+                type="button"
+                aria-label="Close chord picker"
+                onClick={() => onSelectBarIndex(null)}
+                className="inline-flex h-[44px] w-[44px] items-center justify-center rounded-lg bg-[#232326] text-[#A1A1AA] hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
+
+          {/* 1st / 2nd Half Tabs when Split Bar is active */}
+          {isSplitSelected && (
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                data-testid="chord-half-0-btn"
+                aria-pressed={clampedHalfIndex === 0}
+                onClick={() => setActiveHalfIndex(0)}
+                className={`font-lcd min-h-[44px] rounded-lg border px-2 text-xs font-bold transition ${
+                  clampedHalfIndex === 0
+                    ? 'border-[#F59E0B] bg-[#F59E0B]/20 text-[#FDE68A]'
+                    : 'border-white/[0.09] bg-[#232326] text-[#A1A1AA] hover:text-white'
+                }`}
+              >
+                1st Half: {selectedBarSlots[0]}
+              </button>
+              <button
+                type="button"
+                data-testid="chord-half-1-btn"
+                aria-pressed={clampedHalfIndex === 1}
+                onClick={() => setActiveHalfIndex(1)}
+                className={`font-lcd min-h-[44px] rounded-lg border px-2 text-xs font-bold transition ${
+                  clampedHalfIndex === 1
+                    ? 'border-[#F59E0B] bg-[#F59E0B]/20 text-[#FDE68A]'
+                    : 'border-white/[0.09] bg-[#232326] text-[#A1A1AA] hover:text-white'
+                }`}
+              >
+                2nd Half: {selectedBarSlots[1]}
+              </button>
+            </div>
+          )}
 
           {/* Root Row */}
           <div className="grid grid-cols-6 gap-1 sm:grid-cols-12">
@@ -150,9 +248,8 @@ export function ChordEditor({
                   type="button"
                   data-testid={`chord-root-${root}`}
                   onClick={() =>
-                    onUpdateChord(
-                      selectedBarIndex,
-                      formatChordFromParts(root, editingParts.quality)
+                    updateSelectedSlot(
+                      formatChordFromParts(root, editingParts.quality, editingParts.bass)
                     )
                   }
                   className={`font-lcd min-h-[38px] rounded-lg border text-xs font-bold transition ${
@@ -177,9 +274,8 @@ export function ChordEditor({
                   type="button"
                   data-testid={`chord-quality-${quality}`}
                   onClick={() =>
-                    onUpdateChord(
-                      selectedBarIndex,
-                      formatChordFromParts(editingParts.root, quality)
+                    updateSelectedSlot(
+                      formatChordFromParts(editingParts.root, quality, editingParts.bass)
                     )
                   }
                   className={`font-lcd min-h-[38px] rounded-lg border text-[11px] font-bold transition ${
@@ -192,6 +288,35 @@ export function ChordEditor({
                 </button>
               );
             })}
+          </div>
+
+          {/* Slash Bass Row */}
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+            <label
+              htmlFor="chord-bass-select"
+              className="font-lcd text-[10px] font-semibold uppercase tracking-wider text-[#A1A1AA]"
+            >
+              Slash Bass (/Note)
+            </label>
+            <select
+              id="chord-bass-select"
+              data-testid="chord-bass-select"
+              aria-label="Slash bass note"
+              value={editingParts.bass}
+              onChange={(e) =>
+                updateSelectedSlot(
+                  formatChordFromParts(editingParts.root, editingParts.quality, e.target.value)
+                )
+              }
+              className="font-lcd min-h-[44px] rounded-lg border border-white/[0.12] bg-[#232326] px-3 text-xs font-bold text-[#F8FAFC] focus:border-[#38BDF8] focus:outline-none"
+            >
+              <option value="">Auto (Root)</option>
+              {SLASH_BASS_OPTIONS.map((note) => (
+                <option key={note} value={note}>
+                  /{note}
+                </option>
+              ))}
+            </select>
           </div>
         </div>
       )}
@@ -209,7 +334,7 @@ export function ChordEditor({
             onKeyDown={(e) => {
               if (e.key === 'Enter') handleApplyPaste();
             }}
-            placeholder="| Cmaj7 | Am7 | Fmaj7 | G6 |"
+            placeholder="G D/F# | Em7 D | C Bm | Am D"
             className="font-lcd min-h-[44px] w-full rounded-xl border border-white/[0.09] bg-[#232326] pr-3 pl-8 text-xs text-[#F8FAFC] placeholder:text-[#71717A] focus:border-[#A855F7] focus:outline-none"
           />
         </div>

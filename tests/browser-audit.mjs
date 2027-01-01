@@ -183,6 +183,30 @@ async function runAudit() {
       console.log(`[AUDIT][${vp.name}] Inline chord-chip-0 visible=${chordChipVisible}`);
       if (!chordChipVisible) failures.push(`${vp.name} inline ChordEditor not visible`);
 
+      // 3b. TASK-010: Quick Paste split-bar progression & verify ChordEditor split/slash controls >= 44px
+      await page.locator('[data-testid="chord-paste-input"]').fill('G D/F# | Em7 D | C Bm | Am D');
+      await page.locator('[data-testid="chord-paste-apply-btn"]').click();
+      await page.waitForTimeout(100);
+      const chip0Text = (await page.locator('[data-testid="chord-chip-0"]').innerText()).replace(/\s+/g, ' ').trim();
+      console.log(`[AUDIT][${vp.name}] After Quick Paste chord-chip-0="${chip0Text}"`);
+      if (!chip0Text.includes('G') || !chip0Text.includes('D/F#')) {
+        failures.push(`${vp.name} expected Bar 1 split chip to contain G and D/F#, got "${chip0Text}"`);
+      }
+
+      await page.locator('[data-testid="chord-chip-0"]').click();
+      await page.waitForTimeout(100);
+      for (const id of ['chord-split-toggle', 'chord-half-0-btn', 'chord-half-1-btn', 'chord-bass-select']) {
+        const loc = page.locator(`[data-testid="${id}"]`);
+        const vis = await loc.isVisible();
+        const box = await loc.boundingBox();
+        if (!vis || !box || box.height < 44) {
+          failures.push(`${vp.name} ${id} invalid (vis=${vis}, h=${box?.height})`);
+        }
+      }
+      console.log(`[AUDIT][${vp.name}] Split-bar toggle, half tabs, and slash bass select visible & >=44px`);
+      await page.locator('[data-testid="chord-chip-0"]').click(); // close popover
+      await checkOverflow(page, vp.name, 'after split-bar paste', failures);
+
       // 4. Drums Board: 6 Thai Indie Feel cards, RIM label, per-lane mute toggle >= 44px
       const activeTitleDrums = (await page.locator('[data-testid="active-board-title"]').innerText()).trim();
       console.log(`[AUDIT][${vp.name}] Default board title: ${activeTitleDrums}`);
@@ -374,12 +398,19 @@ async function runAudit() {
         }
       }
 
+      await page.locator('[data-testid="song-builder-chord-input"]').fill('G D/F# | Em7 D | C Bm | Am D');
       await page.locator('[data-testid="suggest-chords-chorus"]').click();
       await page.waitForTimeout(80);
       await page.locator('[data-testid="template-warm-build"]').click();
       await page.waitForTimeout(80);
       await page.locator('[data-testid="build-song-apply-btn"]').click();
       await page.waitForTimeout(150);
+
+      const bassBar1SplitVisible = await page.locator('button[aria-label="Bass Bar 1 G · D/F#"]').isVisible();
+      console.log(`[AUDIT][${vp.name}] Timeline split-bar label (Bass Bar 1 G · D/F#) visible=${bassBar1SplitVisible}`);
+      if (!bassBar1SplitVisible) {
+        failures.push(`${vp.name} expected timeline Bass Bar 1 to display split-bar label "G · D/F#"`);
+      }
 
       const builtSec0 = (await page.locator('[data-testid="timeline-section-label-0"]').innerText()).trim();
       const builtSec1 = (await page.locator('[data-testid="timeline-section-label-1"]').innerText()).trim();

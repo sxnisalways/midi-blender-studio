@@ -206,6 +206,41 @@ export interface ParsedChord {
   bassMidi: number;
   voicingMidi: number[];
   scaleIntervals: number[];
+  rootSemitone?: number;
+  bassSemitone?: number;
+  bassNoteName?: string;
+}
+
+export const SLASH_BASS_OPTIONS = [
+  'C',
+  'C#',
+  'D',
+  'Eb',
+  'E',
+  'F',
+  'F#',
+  'G',
+  'Ab',
+  'A',
+  'Bb',
+  'B',
+] as const;
+
+export function splitBarChords(barEntry: string): string[] {
+  const parts = barEntry
+    .trim()
+    .split(/\s+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  return parts.slice(0, 2);
+}
+
+export function formatBarChords(chordsInBar: string[]): string {
+  return chordsInBar
+    .map((c) => c.trim())
+    .filter(Boolean)
+    .slice(0, 2)
+    .join(' ');
 }
 
 export const CHORD_ROOTS: MusicalKey[] = [
@@ -263,6 +298,29 @@ const SEMITONE_TO_FLAT_ROOT: MusicalKey[] = [
   'B',
 ];
 
+function parseNoteNameToPitchClass(
+  noteRaw: string
+): { semitone: number; noteName: string } | null {
+  const m = /^([A-G])([b#]?)$/.exec(noteRaw.trim());
+  if (!m) return null;
+  const [, letter, acc] = m;
+  const base = NOTE_LETTER_TO_SEMITONE[letter];
+  if (base === undefined) return null;
+  const offset = acc === 'b' ? -1 : acc === '#' ? 1 : 0;
+  return {
+    semitone: ((base + offset) % 12 + 12) % 12,
+    noteName: `${letter}${acc}`,
+  };
+}
+
+function toBassRegisterMidi(semitone: number): number {
+  const pc = ((semitone % 12) + 12) % 12;
+  let midi = 36 + pc;
+  if (midi > 47) midi -= 12;
+  if (midi < 36) midi += 12;
+  return midi;
+}
+
 function computeChordIntervals(suffixRaw: string, isMinorDefault: boolean): number[] {
   const suffix = suffixRaw.toLowerCase().trim();
   const isMinor =
@@ -287,17 +345,17 @@ function computeChordIntervals(suffixRaw: string, isMinorDefault: boolean): numb
 function buildParsedChordFromPitch(
   symbol: string,
   absSemitone: number,
-  intervals: number[]
+  intervals: number[],
+  slashBass?: { semitone: number; noteName: string }
 ): ParsedChord {
-  const pc = ((absSemitone % 12) + 12) % 12;
+  const rootPc = ((absSemitone % 12) + 12) % 12;
+  const bassPc = slashBass ? ((slashBass.semitone % 12) + 12) % 12 : rootPc;
 
-  // Keep bass comfortably in E1–D#3 range (MIDI 36–50)
-  let bassMidi = 36 + pc;
-  if (bassMidi > 47) bassMidi -= 12;
-  if (bassMidi < 36) bassMidi += 12;
+  // Keep bass comfortably in C2–B2 range (MIDI 36–47)
+  const bassMidi = toBassRegisterMidi(bassPc);
 
   // Keep chord root near middle C (MIDI 57–68) with warm open voicing
-  const chordRoot = 60 + pc;
+  const chordRoot = 60 + rootPc;
   const voicingMidi = intervals.map((iv, idx) => {
     let n = chordRoot + iv;
     if (idx === 0 && n > 66) n -= 12;
@@ -311,40 +369,64 @@ function buildParsedChordFromPitch(
     bassMidi,
     voicingMidi,
     scaleIntervals: intervals,
+    rootSemitone: rootPc,
+    ...(slashBass
+      ? { bassSemitone: bassPc, bassNoteName: slashBass.noteName }
+      : {}),
   };
 }
 
 export function isAbsoluteChordSymbol(input: string): boolean {
   const trimmed = input.trim();
-  return /^[A-G]([b#]?)(maj9|maj7|maj|m9|m7|m6|m|add9|dim7|dim|sus4|sus2|9|7|6)?$/i.test(
-    trimmed
-  ) && /^[A-G]/.test(trimmed);
+  return (
+    /^[A-G]([b#]?)(maj9|maj7|maj|m9|m7|m6|m|add9|dim7|dim|sus4|sus2|9|7|6)?(\/[A-G][b#]?)?$/i.test(
+      trimmed
+    ) && /^[A-G]/.test(trimmed)
+  );
+}
+
+function isValidChordToken(token: string): boolean {
+  const trimmed = token.trim();
+  if (!trimmed) return false;
+  const slashMatch = /^(.+?)\/([A-G][b#]?)$/.exec(trimmed);
+  const main = slashMatch ? slashMatch[1] : trimmed;
+  const isRoman = /^([b#]?)(VII|VI|IV|V|III|II|I|vii|vi|iv|v|iii|ii|i)([a-zA-Z0-9]*)$/.test(
+    main
+  );
+  const isAbs = isAbsoluteChordSymbol(trimmed);
+  return isRoman || isAbs;
 }
 
 export function parseRomanChord(roman: string, key: MusicalKey): ParsedChord {
   const trimmed = roman.trim();
   const keySemitone = KEY_TO_SEMITONE[key] ?? 0;
 
+  const slashMatch = /^(.+?)\/([A-G][b#]?)$/.exec(trimmed);
+  const mainPart = slashMatch ? slashMatch[1].trim() : trimmed;
+  const slashBass = slashMatch
+    ? parseNoteNameToPitchClass(slashMatch[2]) ?? undefined
+    : undefined;
+
   // 1. Check Roman numeral first (no overlap with A-G except I/V which are Roman numerals)
-  const romanMatch = /^([b#]?)(VII|VI|IV|V|III|II|I|vii|vi|iv|v|iii|ii|i)(.*)$/.exec(trimmed);
+  const romanMatch = /^([b#]?)(VII|VI|IV|V|III|II|I|vii|vi|iv|v|iii|ii|i)(.*)$/.exec(mainPart);
   if (romanMatch) {
     const [, accidental, numeral, suffixRaw] = romanMatch;
     const info = ROMAN_TO_DEGREE[numeral];
     const accOffset = accidental === 'b' ? -1 : accidental === '#' ? 1 : 0;
     const semitone = MAJOR_SCALE_INTERVALS[info.index] + accOffset;
     const intervals = computeChordIntervals(suffixRaw, info.isMinorDefault);
-    return buildParsedChordFromPitch(trimmed, keySemitone + semitone, intervals);
+    return buildParsedChordFromPitch(trimmed, keySemitone + semitone, intervals, slashBass);
   }
 
-  // 2. Check Absolute chord symbol (e.g. Cmaj7, Am7, Fmaj7, G6, Dm9, Fm6, E7, Bbadd9)
-  const absMatch = /^([A-G])([b#]?)(.*)$/.exec(trimmed);
+  // 2. Check Absolute chord symbol (e.g. Cmaj7, Am7, D/F#, G/B, Fmaj7, G6, Dm9, Fm6, E7, Bbadd9)
+  const absMatch = /^([A-G])([b#]?)(.*)$/.exec(mainPart);
   if (absMatch) {
     const [, letter, accidental, suffixRaw] = absMatch;
     const baseSemitone = NOTE_LETTER_TO_SEMITONE[letter];
     if (baseSemitone !== undefined) {
       const accOffset = accidental === 'b' ? -1 : accidental === '#' ? 1 : 0;
       const intervals = computeChordIntervals(suffixRaw, false);
-      return buildParsedChordFromPitch(trimmed, baseSemitone + accOffset, intervals);
+      return buildParsedChordFromPitch(trimmed, baseSemitone + accOffset, intervals, slashBass);
     }
   }
 
@@ -355,17 +437,35 @@ export function parseRomanChord(roman: string, key: MusicalKey): ParsedChord {
     bassMidi: root - 12,
     voicingMidi: [root + 12, root + 16, root + 19, root + 23],
     scaleIntervals: [0, 4, 7, 11],
+    rootSemitone: ((keySemitone % 12) + 12) % 12,
   };
 }
 
-export function formatChordFromParts(root: string, quality: string): string {
+export function formatChordFromParts(root: string, quality: string, bass?: string): string {
   const q = quality === 'maj' ? '' : quality;
-  return `${root}${q}`;
+  const main = `${root}${q}`;
+  const cleanBass = (bass ?? '').trim();
+  if (cleanBass) {
+    const rootInfo = parseNoteNameToPitchClass(root);
+    const bassInfo = parseNoteNameToPitchClass(cleanBass);
+    if (!rootInfo || !bassInfo || rootInfo.semitone !== bassInfo.semitone) {
+      return `${main}/${cleanBass}`;
+    }
+  }
+  return main;
 }
 
-export function splitChordParts(symbol: string): { root: MusicalKey; quality: ChordQuality } {
+export function splitChordParts(symbol: string): {
+  root: MusicalKey;
+  quality: ChordQuality;
+  bass: string;
+} {
   const trimmed = symbol.trim();
-  const absMatch = /^([A-G])([b#]?)(.*)$/.exec(trimmed);
+  const slashMatch = /^(.+?)\/([A-G][b#]?)$/.exec(trimmed);
+  const mainPart = slashMatch ? slashMatch[1].trim() : trimmed;
+  const bass = slashMatch ? slashMatch[2].trim() : '';
+
+  const absMatch = /^([A-G])([b#]?)(.*)$/.exec(mainPart);
   if (absMatch) {
     const [, letter, acc, suffix] = absMatch;
     const base = NOTE_LETTER_TO_SEMITONE[letter] ?? 0;
@@ -393,26 +493,39 @@ export function splitChordParts(symbol: string): { root: MusicalKey; quality: Ch
       : qRaw.includes('6')
       ? '6'
       : 'maj';
-    return { root, quality };
+    return { root, quality, bass };
   }
-  return { root: 'C', quality: 'maj7' };
+  return { root: 'C', quality: 'maj7', bass };
 }
 
 export function parseChordProgressionText(raw: string): string[] {
-  const tokens = raw
-    .replace(/\|/g, ' ')
-    .replace(/,/g, ' ')
-    .split(/\s+/)
-    .map((t) => t.trim())
-    .filter(Boolean);
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
 
-  return tokens.filter((token) => {
-    const isRoman = /^([b#]?)(VII|VI|IV|V|III|II|I|vii|vi|iv|v|iii|ii|i)([a-zA-Z0-9]*)$/.test(
-      token
-    );
-    const isAbs = isAbsoluteChordSymbol(token);
-    return isRoman || isAbs;
-  });
+  // Bar-line mode: each segment between `|` represents one bar (1 or 2 chords).
+  if (trimmed.includes('|')) {
+    const bars: string[] = [];
+    for (const seg of trimmed.split('|')) {
+      const tokens = seg
+        .split(/[\s,]+/)
+        .map((t) => t.trim())
+        .filter(Boolean)
+        .filter(isValidChordToken)
+        .slice(0, 2);
+      if (tokens.length > 0) {
+        bars.push(tokens.join(' '));
+      }
+    }
+    return bars;
+  }
+
+  // Slash-safe legacy mode: preserve `D/F#` (no spaces around `/`) as a single bar token.
+  const tokens = trimmed
+    .split(/\s+\/\s+|[,;\s]+/)
+    .map((t) => t.trim())
+    .filter((t) => Boolean(t) && !/^-+$/.test(t));
+
+  return tokens.filter(isValidChordToken);
 }
 
 export function resolveBassMidi(
@@ -425,16 +538,22 @@ export function resolveBassMidi(
 
   let interval = 0;
   if (degree === 1) interval = 0;
-  else if (degree === 2) interval = chord.scaleIntervals.includes(2) ? 2 : 2;
+  else if (degree === 2) interval = 2;
   else if (degree === 3) interval = chord.scaleIntervals[1] ?? 4;
   else if (degree === 4) interval = 5;
   else if (degree === 5) interval = chord.scaleIntervals[2] ?? 7;
-  else if (degree === 6) interval = chord.scaleIntervals.includes(9) ? 9 : 9;
+  else if (degree === 6) interval = 9;
   else if (degree === 7) interval = chord.scaleIntervals[3] ?? 11;
   else if (degree === 8) interval = 12;
   else interval = 0;
 
-  return Math.max(24, Math.min(67, chord.bassMidi + interval + octaveOffset * 12));
+  // Root & octave target the slash bass note when present; other degrees stay relative to chord root.
+  const baseMidi =
+    degree === 1 || degree === 8 || chord.bassSemitone === undefined || chord.rootSemitone === undefined
+      ? chord.bassMidi
+      : toBassRegisterMidi(chord.rootSemitone);
+
+  return Math.max(24, Math.min(67, baseMidi + interval + octaveOffset * 12));
 }
 
 function makeBass(
