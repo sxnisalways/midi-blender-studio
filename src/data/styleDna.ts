@@ -1347,3 +1347,50 @@ export const THAI_INDIE_FEELS: ThaiIndieFeelPack[] = [
   },
 ];
 
+export type ChordSectionType = 'verse' | 'pre-chorus' | 'chorus';
+
+export const CHORD_SUGGESTIONS_BY_SECTION: Record<ChordSectionType, string[][]> = {
+  verse: [
+    ['Imaj7', 'vim7', 'IVmaj7', 'V6'],
+    ['Imaj7', 'iiim7', 'vim7', 'IVmaj7'],
+    ['Imaj7', 'V6', 'vim7', 'IVadd9'],
+  ],
+  'pre-chorus': [
+    ['iim7', 'V7', 'iiim7', 'vim7'],
+    ['IVmaj7', 'V6', 'iiim7', 'vim7'],
+    ['vim7', 'IVmaj7', 'iim7', 'V7'],
+  ],
+  chorus: [
+    ['IVmaj7', 'V6', 'iiim7', 'vim7'],
+    ['Imaj7', 'IVmaj7', 'vim7', 'V6'],
+    ['IVmaj7', 'Imaj7', 'V6', 'vim7'],
+  ],
+};
+
+function transposeRomanToAbsolute(roman: string, key: MusicalKey): string {
+  const trimmed = roman.trim();
+  const match = /^([b#]?)(VII|VI|IV|V|III|II|I|vii|vi|iv|v|iii|ii|i)(.*)$/.exec(trimmed);
+  if (!match) return trimmed;
+  const [, accidental, numeral, suffixRaw] = match;
+  const info = ROMAN_TO_DEGREE[numeral];
+  if (!info) return trimmed;
+  const keySemitone = KEY_TO_SEMITONE[key] ?? 0;
+  const accOffset = accidental === 'b' ? -1 : accidental === '#' ? 1 : 0;
+  const targetSemitone = ((keySemitone + MAJOR_SCALE_INTERVALS[info.index] + accOffset) % 12 + 12) % 12;
+  const rootName = SEMITONE_TO_FLAT_ROOT[targetSemitone];
+  const suffix = suffixRaw.trim();
+  if (info.isMinorDefault && !suffix.toLowerCase().startsWith('m')) {
+    return `${rootName}m${suffix}`;
+  }
+  return `${rootName}${suffix}`;
+}
+
+export function suggestChordsForKey(
+  key: MusicalKey,
+  sectionType: ChordSectionType,
+  variantIndex = 0
+): string[] {
+  const list = CHORD_SUGGESTIONS_BY_SECTION[sectionType] ?? CHORD_SUGGESTIONS_BY_SECTION.verse;
+  const idx = ((Math.floor(variantIndex) % list.length) + list.length) % list.length;
+  return list[idx].map((roman) => transposeRomanToAbsolute(roman, key));
+}

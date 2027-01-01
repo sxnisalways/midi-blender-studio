@@ -1,16 +1,19 @@
 import { useState } from 'react';
-import { Check, ClipboardPaste, X } from 'lucide-react';
+import { Check, ClipboardPaste, Sparkles, X } from 'lucide-react';
 import {
   CHORD_QUALITIES,
   CHORD_ROOTS,
   formatChordFromParts,
+  MusicalKey,
   parseChordProgressionText,
   splitChordParts,
+  suggestChordsForKey,
 } from '../data/styleDna';
 
 interface ChordEditorProps {
   chords: string[];
   bars: 4 | 8;
+  musicalKey?: MusicalKey;
   currentBar: number;
   selectedBarIndex: number | null;
   onSelectBarIndex: (idx: number | null) => void;
@@ -21,6 +24,7 @@ interface ChordEditorProps {
 export function ChordEditor({
   chords,
   bars,
+  musicalKey = 'C',
   currentBar,
   selectedBarIndex,
   onSelectBarIndex,
@@ -28,6 +32,7 @@ export function ChordEditor({
   onApplyChordList,
 }: ChordEditorProps) {
   const [pasteText, setPasteText] = useState<string>('');
+  const [suggestVariant, setSuggestVariant] = useState<number>(0);
   const [pasteFeedback, setPasteFeedback] = useState<{
     type: 'ok' | 'error';
     message: string;
@@ -59,6 +64,20 @@ export function ChordEditor({
       message: `Applied ${parsed.length} chord${parsed.length > 1 ? 's' : ''}`,
     });
     setTimeout(() => setPasteFeedback(null), 2400);
+  };
+
+  const handleSuggest = () => {
+    const types = ['verse', 'pre-chorus', 'chorus'] as const;
+    const sectionType = types[Math.floor(suggestVariant / 3) % types.length];
+    const next = suggestChordsForKey(musicalKey, sectionType, suggestVariant);
+    setSuggestVariant((v) => v + 1);
+    onApplyChordList(next);
+    setPasteText(next.join(' | '));
+    setPasteFeedback({
+      type: 'ok',
+      message: `Suggested ${sectionType} (${musicalKey}): ${next.join(' – ')}`,
+    });
+    setTimeout(() => setPasteFeedback(null), 2600);
   };
 
   return (
@@ -202,6 +221,16 @@ export function ChordEditor({
         >
           <Check className="h-3.5 w-3.5" />
           <span>Apply</span>
+        </button>
+        <button
+          type="button"
+          data-testid="chord-suggest-btn"
+          aria-label="Suggest Thai Indie chord progression in current key"
+          onClick={handleSuggest}
+          className="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-xl border border-[#3B9EDB]/60 bg-[#3B9EDB]/15 px-3 text-xs font-bold text-[#7CC7F2] transition hover:bg-[#3B9EDB]/25 active:scale-95"
+        >
+          <Sparkles className="h-3.5 w-3.5" />
+          <span>Suggest</span>
         </button>
       </div>
 

@@ -17,6 +17,8 @@ import {
   TimeSignature,
 } from './data/styleDna';
 import {
+  ArrangementTemplateId,
+  buildArrangedSongSections,
   cloneSongSections,
   createSectionFromSource,
   createStarterSections,
@@ -29,6 +31,11 @@ import {
   SongSection,
 } from './data/songSections';
 import type { GrooveFeelId } from './audio/humanizer';
+import {
+  buildWavFilename,
+  downloadWavFile,
+  renderSequenceToWavBytes,
+} from './audio/wavExporter';
 import {
   downloadMidiFile,
   downloadSongMidiFile,
@@ -97,6 +104,8 @@ import { KeysBoard } from './components/KeysBoard';
 import { MixerFxRack } from './components/MixerFxRack';
 import { StemLibraryPanel } from './components/StemLibraryPanel';
 import { ProjectDrawerPanel } from './components/ProjectDrawerPanel';
+import { SongBuilderModal } from './components/SongBuilderModal';
+import { ExportModal } from './components/ExportModal';
 
 const DEFAULT_PRESET = BUILT_IN_PRESETS[0]; // Mars Loner (6/8, 120 BPM, C Major)
 const MAX_HISTORY = 30;
@@ -176,6 +185,10 @@ export function App() {
   // Track view, Bottom Instrument Board & Utility Overlay state
   const [selectedTrack, setSelectedTrack] = useState<SelectedTrackId>('drums');
   const [utilityModal, setUtilityModal] = useState<'projects' | 'stems' | 'fx' | null>(null);
+  const [songBuilderOpen, setSongBuilderOpen] = useState<boolean>(false);
+  const [exportModalOpen, setExportModalOpen] = useState<boolean>(false);
+  const [exportWavCountIn, setExportWavCountIn] = useState<boolean>(false);
+  const [wavRenderingTarget, setWavRenderingTarget] = useState<TrackId | 'all' | null>(null);
   const [drawerCollapsed, setDrawerCollapsed] = useState<boolean>(false);
   const [activeFeelId, setActiveFeelId] = useState<string>('slow-68');
   const [mutedDrumLanes, setMutedDrumLanes] = useState<Partial<Record<DrumLane, boolean>>>({});
@@ -1300,6 +1313,90 @@ export function App() {
     [playbackMode, sections, songBaseConfig, sequenceConfig]
   );
 
+  const handleBuildArrangedSong = useCallback(
+    (options: {
+      templateId: ArrangementTemplateId;
+      feelId: string;
+      baseChords: string[];
+      chorusChords?: string[];
+    }) => {
+      const feel = THAI_INDIE_FEELS.find((f) => f.id === options.feelId);
+      pushHistory();
+      if (feel) {
+        setActiveFeelId(feel.id);
+        setTimeSig(feel.defaultSig);
+        setBpm(feel.bpm);
+        setSwing(feel.swing);
+        setDensity(feel.density);
+        setGrooveFeel(feel.recommendedGrooveFeel);
+        setBassStyle(feel.recommendedBassStyle);
+        setKeysStyle(feel.recommendedKeysStyle);
+        if (feel.defaultPatches) {
+          setBassPatch(feel.defaultPatches.bass);
+          setKeysPatch(feel.defaultPatches.keys);
+        }
+      }
+      const arranged = buildArrangedSongSections({
+        templateId: options.templateId,
+        feelId: options.feelId,
+        key: musicalKey,
+        baseChords: options.baseChords,
+        chorusChords: options.chorusChords,
+        timeSignature: feel?.defaultSig ?? timeSig,
+      });
+      setSections(arranged);
+      setActiveSectionId(arranged[0]?.id ?? activeSectionId);
+      setPlaybackMode('song');
+      setCurrentBar(0);
+      setSongBar(0);
+      setCurrentStep(0);
+    },
+    [pushHistory, musicalKey, timeSig, activeSectionId]
+  );
+
+  const handleExportWav = useCallback(
+    async (targetTrack: TrackId | 'all') => {
+      setWavRenderingTarget(targetTrack);
+      try {
+        const targetSeq =
+          playbackMode === 'song'
+            ? songSequence
+            : buildPatternSequence(sequenceConfig);
+        const targetBars =
+          playbackMode === 'song' ? totalSongBars : (activeSection?.bars ?? bars);
+        const bytes = await renderSequenceToWavBytes({
+          sequence: targetSeq,
+          bpm,
+          timeSignature: timeSig,
+          targetTrack,
+          includeCountIn: exportWavCountIn,
+        });
+        const filename = buildWavFilename({
+          targetTrack,
+          timeSignature: timeSig,
+          key: musicalKey,
+          bpm,
+          totalBars: targetBars,
+        });
+        downloadWavFile(bytes, filename);
+      } finally {
+        setWavRenderingTarget(null);
+      }
+    },
+    [
+      playbackMode,
+      songSequence,
+      sequenceConfig,
+      totalSongBars,
+      activeSection?.bars,
+      bars,
+      bpm,
+      timeSig,
+      musicalKey,
+      exportWavCountIn,
+    ]
+  );
+
   const handleToggleAutoFill = useCallback(() => {
     updateActiveSection((sec) => ({ ...sec, autoFill: !sec.autoFill }));
   }, [updateActiveSection]);
@@ -1341,7 +1438,7 @@ export function App() {
         sf2RamWarning={sf2RamWarning}
         stemCount={stems.length}
         projectCount={projects.length}
-        onExportMidi={handleExportMidi}
+        onExportMidi={() => setExportModalOpen(true)}
         onOpenProjects={() => setUtilityModal('projects')}
         onOpenStems={() => setUtilityModal('stems')}
         onOpenFx={() => setUtilityModal('fx')}
@@ -1364,6 +1461,7 @@ export function App() {
           onTogglePlaybackMode={() =>
             setPlaybackMode((prev) => (prev === 'loop' ? 'song' : 'loop'))
           }
+          onOpenSongBuilder={() => setSongBuilderOpen(true)}
           onAddSection={handleAddSection}
           onDuplicateSection={handleDuplicateSection}
           onReorderSection={handleReorderSection}
@@ -1375,6 +1473,7 @@ export function App() {
         <ChordEditor
           chords={activeChords}
           bars={(activeSection?.bars ?? 4) as 4 | 8}
+          musicalKey={musicalKey}
           currentBar={currentBar}
           selectedBarIndex={selectedChordBar}
           onSelectBarIndex={setSelectedChordBar}
@@ -1655,6 +1754,30 @@ export function App() {
           </div>
         </div>
       )}
+
+      <SongBuilderModal
+        isOpen={songBuilderOpen}
+        musicalKey={musicalKey}
+        initialChords={activeChords}
+        initialFeelId={activeFeelId}
+        onClose={() => setSongBuilderOpen(false)}
+        onBuildSong={handleBuildArrangedSong}
+      />
+
+      <ExportModal
+        isOpen={exportModalOpen}
+        timeSig={timeSig}
+        musicalKey={musicalKey}
+        bpm={bpm}
+        totalBars={displayedBars}
+        includeCountIn={exportWavCountIn}
+        renderingTarget={wavRenderingTarget}
+        onToggleCountIn={() => setExportWavCountIn((prev) => !prev)}
+        onExportFullMidi={handleExportMidi}
+        onExportTrackMidi={handleExportTrackMidi}
+        onExportWav={handleExportWav}
+        onClose={() => setExportModalOpen(false)}
+      />
     </div>
   );
 }

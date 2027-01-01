@@ -6,6 +6,7 @@ import {
   Plus,
   Repeat,
   Trash2,
+  Wand2,
 } from 'lucide-react';
 import {
   getTotalSongBars,
@@ -20,6 +21,7 @@ interface SectionBarProps {
   isPlaying: boolean;
   onSelectSection: (id: string) => void;
   onTogglePlaybackMode: () => void;
+  onOpenSongBuilder?: () => void;
   onAddSection: () => void;
   onDuplicateSection: (id: string) => void;
   onReorderSection: (id: string, direction: -1 | 1) => void;
@@ -34,6 +36,7 @@ export function SectionBar({
   isPlaying,
   onSelectSection,
   onTogglePlaybackMode,
+  onOpenSongBuilder,
   onAddSection,
   onDuplicateSection,
   onReorderSection,
@@ -74,6 +77,18 @@ export function SectionBar({
           {playbackMode === 'song' ? `Song Mode · ${totalBars}b` : 'Loop Section'}
         </span>
       </button>
+
+      {onOpenSongBuilder && (
+        <button
+          type="button"
+          data-testid="open-song-builder-btn"
+          onClick={onOpenSongBuilder}
+          className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full border border-[#9D6FE8]/60 bg-[#9D6FE8]/18 px-3 text-xs font-bold text-[#D8C5FA] transition hover:border-[#9D6FE8] hover:bg-[#9D6FE8]/28 active:scale-95"
+        >
+          <Wand2 className="h-3.5 w-3.5 shrink-0" />
+          <span className="whitespace-nowrap">Song Builder</span>
+        </button>
+      )}
 
       {/* Scrollable Rounded Hairline Section Pills */}
       <div className="studio-scroll flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">

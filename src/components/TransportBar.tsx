@@ -380,7 +380,7 @@ export function TransportBar({
 
           <button
             type="button"
-            data-testid="export-mid-btn"
+            data-testid="open-export-modal-btn"
             onClick={onExportMidi}
             className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-[#22C55E] px-3 text-xs font-bold text-[#052E16] shadow-[0_0_16px_rgba(34,197,94,0.28)] transition hover:bg-[#16A34A] active:scale-95 sm:px-3.5"
           >

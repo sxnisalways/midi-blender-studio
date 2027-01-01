@@ -665,6 +665,40 @@ export function buildSongSequence(
 
   for (let i = 0; i < sections.length; i++) {
     const section = sections[i];
+
+    // Merge global mixer with per-section mutedTracks
+    let mergedMixer = baseConfig.mixer;
+    if (section.mutedTracks) {
+      const nextMixer: Partial<Record<TrackId, TrackMixerState>> = {
+        ...(baseConfig.mixer ?? {}),
+      };
+      for (const trackId of ['drums', 'bass', 'keys'] as TrackId[]) {
+        if (section.mutedTracks[trackId]) {
+          const existing = nextMixer[trackId];
+          nextMixer[trackId] = {
+            volume: existing?.volume ?? 85,
+            muted: true,
+            solo: false,
+          };
+        }
+      }
+      mergedMixer = nextMixer;
+    }
+
+    // Merge global mutedDrumLanes with per-section mutedDrumLanes
+    let mergedMutedDrumLanes = baseConfig.mutedDrumLanes;
+    if (section.mutedDrumLanes) {
+      const nextLanes: Partial<Record<DrumLane, boolean>> = {
+        ...(baseConfig.mutedDrumLanes ?? {}),
+      };
+      for (const lane of DRUM_LANES) {
+        if (section.mutedDrumLanes[lane.id]) {
+          nextLanes[lane.id] = true;
+        }
+      }
+      mergedMutedDrumLanes = nextLanes;
+    }
+
     const sectionSeq = buildPatternSequence({
       ...baseConfig,
       ppqn,
@@ -672,6 +706,10 @@ export function buildSongSequence(
       chords: section.chords,
       drums: section.drumPattern,
       autoFill: section.autoFill,
+      mixer: mergedMixer,
+      mutedDrumLanes: mergedMutedDrumLanes,
+      bassStyle: section.bassStyle ?? baseConfig.bassStyle,
+      keysStyle: section.keysStyle ?? baseConfig.keysStyle,
       seed: (baseConfig.seed ?? 4201) + i * 101,
     });
 

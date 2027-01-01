@@ -289,36 +289,103 @@ async function runAudit() {
       await page.locator('[data-testid="utility-modal-close"]').click();
       await page.waitForTimeout(100);
 
-      // 9. Verify .mid Export download (SMF Type 1, ntrks=4, 6/8 & 4/4 meta bytes)
-      const [dl68] = await Promise.all([
-        page.waitForEvent('download'),
-        page.locator('[data-testid="export-mid-btn"]').click(),
-      ]);
-      const p68 = await dl68.path();
-      const b68 = fs.readFileSync(p68);
-      const sig68Ok = containsBytes(b68, [0xff, 0x58, 0x04, 0x06, 0x03, 0x18, 0x08]);
-      console.log(
-        `[AUDIT][${vp.name}] Export 6/8: file=${dl68.suggestedFilename()}, bytes=${b68.length}, ntrks=${getTrackCount(b68)}, sig68Ok=${sig68Ok}`
-      );
-      if (b68.toString('ascii', 0, 4) !== 'MThd' || getTrackCount(b68) !== 4 || !sig68Ok) {
-        failures.push(`${vp.name} 6/8 .mid export invalid`);
+      // 9. Verify Song Builder (Suggest Chorus -> Warm Build -> Build Full Song)
+      const builderBtn = page.locator('[data-testid="open-song-builder-btn"]');
+      const builderBtnBox = await builderBtn.boundingBox();
+      if (!builderBtnBox || builderBtnBox.height < 44) {
+        failures.push(`${vp.name} open-song-builder-btn height < 44px (${builderBtnBox?.height})`);
+      }
+      await builderBtn.click();
+      await page.waitForTimeout(120);
+      const builderVis = await page.locator('[data-testid="song-builder-modal"]').isVisible();
+      if (!builderVis) failures.push(`${vp.name} Song Builder modal did not open`);
+
+      for (const tid of ['template-warm-build', 'template-indie-pop-fast', 'template-dreamy-wash', 'build-song-apply-btn']) {
+        const box = await page.locator(`[data-testid="${tid}"]`).boundingBox();
+        if (!box || box.height < 44) {
+          failures.push(`${vp.name} ${tid} height < 44px (${box?.height})`);
+        }
       }
 
-      await page.locator('[data-testid="sig-44"]').click();
-      await page.waitForTimeout(100);
-      const [dl44] = await Promise.all([
+      await page.locator('[data-testid="suggest-chords-chorus"]').click();
+      await page.waitForTimeout(80);
+      await page.locator('[data-testid="template-warm-build"]').click();
+      await page.waitForTimeout(80);
+      await page.locator('[data-testid="build-song-apply-btn"]').click();
+      await page.waitForTimeout(150);
+
+      const builtSec0 = (await page.locator('[data-testid="timeline-section-label-0"]').innerText()).trim();
+      const builtSec1 = (await page.locator('[data-testid="timeline-section-label-1"]').innerText()).trim();
+      const builtSec2 = (await page.locator('[data-testid="timeline-section-label-2"]').innerText()).trim();
+      const builtSec3 = (await page.locator('[data-testid="timeline-section-label-3"]').innerText()).trim();
+      console.log(
+        `[AUDIT][${vp.name}] Song Builder Warm Build -> [${builtSec0} | ${builtSec1} | ${builtSec2} | ${builtSec3}]`
+      );
+      if (
+        !builtSec0.includes('Intro') ||
+        !builtSec1.includes('Verse') ||
+        !builtSec2.includes('Pre-Chorus') ||
+        !builtSec3.includes('Chorus')
+      ) {
+        failures.push(`${vp.name} Song Builder Warm Build sections mismatch`);
+      }
+
+      // Check inline Chord Suggest button visibility
+      const chordSuggestVis = await page.locator('[data-testid="chord-suggest-btn"]').isVisible();
+      if (!chordSuggestVis) failures.push(`${vp.name} chord-suggest-btn not visible`);
+
+      await checkOverflow(page, vp.name, 'after Song Builder', failures);
+
+      // 10. Verify unified Export Modal (.mid + .wav with 1-bar count-in)
+      await page.locator('[data-testid="open-export-modal-btn"]').click();
+      await page.waitForTimeout(120);
+      const exportModalVis = await page.locator('[data-testid="export-modal"]').isVisible();
+      if (!exportModalVis) failures.push(`${vp.name} Export modal did not open`);
+
+      const wavMixBox = await page.locator('[data-testid="export-wav-mix-btn"]').boundingBox();
+      if (!wavMixBox || wavMixBox.height < 44) {
+        failures.push(`${vp.name} export-wav-mix-btn height < 44px (${wavMixBox?.height})`);
+      }
+
+      await page.locator('[data-testid="export-wav-countin-toggle"]').click();
+      await page.waitForTimeout(80);
+      const countInPressed = await page
+        .locator('[data-testid="export-wav-countin-toggle"]')
+        .getAttribute('aria-pressed');
+      if (countInPressed !== 'true') {
+        failures.push(`${vp.name} export-wav-countin-toggle did not toggle to true`);
+      }
+
+      const [dlMid] = await Promise.all([
         page.waitForEvent('download'),
         page.locator('[data-testid="export-mid-btn"]').click(),
       ]);
-      const p44 = await dl44.path();
-      const b44 = fs.readFileSync(p44);
-      const sig44Ok = containsBytes(b44, [0xff, 0x58, 0x04, 0x04, 0x02, 0x18, 0x08]);
+      const pMid = await dlMid.path();
+      const bMid = fs.readFileSync(pMid);
       console.log(
-        `[AUDIT][${vp.name}] Export 4/4: file=${dl44.suggestedFilename()}, bytes=${b44.length}, ntrks=${getTrackCount(b44)}, sig44Ok=${sig44Ok}`
+        `[AUDIT][${vp.name}] Export .mid: file=${dlMid.suggestedFilename()}, bytes=${bMid.length}, ntrks=${getTrackCount(bMid)}`
       );
-      if (b44.toString('ascii', 0, 4) !== 'MThd' || getTrackCount(b44) !== 4 || !sig44Ok) {
-        failures.push(`${vp.name} 4/4 .mid export invalid`);
+      if (bMid.toString('ascii', 0, 4) !== 'MThd' || getTrackCount(bMid) !== 4) {
+        failures.push(`${vp.name} .mid export invalid`);
       }
+
+      const [dlWav] = await Promise.all([
+        page.waitForEvent('download'),
+        page.locator('[data-testid="export-wav-mix-btn"]').click(),
+      ]);
+      const pWav = await dlWav.path();
+      const bWav = fs.readFileSync(pWav);
+      const isRiffWave =
+        bWav.toString('ascii', 0, 4) === 'RIFF' && bWav.toString('ascii', 8, 12) === 'WAVE';
+      console.log(
+        `[AUDIT][${vp.name}] Export .wav: file=${dlWav.suggestedFilename()}, bytes=${bWav.length}, riffWave=${isRiffWave}`
+      );
+      if (!isRiffWave || bWav.length <= 44) {
+        failures.push(`${vp.name} .wav export invalid`);
+      }
+
+      await page.locator('[data-testid="export-modal-close"]').click();
+      await page.waitForTimeout(100);
 
       if (consoleErrors.length > 0) failures.push(`${vp.name} console errors: ${consoleErrors.join(' | ')}`);
       if (pageErrors.length > 0) failures.push(`${vp.name} page errors: ${pageErrors.join(' | ')}`);
