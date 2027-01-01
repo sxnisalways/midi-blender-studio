@@ -129,7 +129,7 @@ export const DRUM_LANES: { id: DrumLane; label: string; midiNote: number }[] = [
   { id: 'snare', label: 'SNARE', midiNote: 38 },
   { id: 'hihatClosed', label: 'CHH', midiNote: 42 },
   { id: 'hihatOpen', label: 'OHH', midiNote: 46 },
-  { id: 'perc', label: 'PERC', midiNote: 39 },
+  { id: 'perc', label: 'RIM', midiNote: 37 },
 ];
 
 export const DRUM_NOTE_MAP: Record<DrumLane, number> = {
@@ -137,7 +137,7 @@ export const DRUM_NOTE_MAP: Record<DrumLane, number> = {
   snare: 38,
   hihatClosed: 42,
   hihatOpen: 46,
-  perc: 39,
+  perc: 37,
 };
 
 export const BASS_PATCHES: PatchMeta<BassPatchId>[] = [
@@ -993,3 +993,357 @@ export function importStyleDnaJson(raw: string): ImportStyleDnaResult {
 
   return { ok: true, pack };
 }
+
+export type BassStyleId = 'root-steady' | 'indie-bounce' | 'walking-link' | 'pick-drive';
+
+export interface BassStyleProfile {
+  id: BassStyleId;
+  label: string;
+  subtitle: string;
+  defaultPatch: BassPatchId;
+  steps68: BassStep[];
+  steps44: BassStep[];
+}
+
+export const BASS_STYLE_PROFILES: BassStyleProfile[] = [
+  {
+    id: 'root-steady',
+    label: 'Root Steady',
+    subtitle: 'Warm sustained roots',
+    defaultPatch: 'finger-bass',
+    steps68: makeBass(
+      [1, null, null, null, null, null, 1, null, null, 5, null, null],
+      [100, 0, 0, 0, 0, 0, 90, 0, 0, 74, 0, 0],
+      4
+    ),
+    steps44: makeBass(
+      [1, null, null, null, null, null, null, null, 1, null, null, null, 5, null, null, null],
+      [102, 0, 0, 0, 0, 0, 0, 0, 92, 0, 0, 0, 76, 0, 0, 0],
+      5
+    ),
+  },
+  {
+    id: 'indie-bounce',
+    label: 'Indie Bounce',
+    subtitle: 'Pocket octave syncopation',
+    defaultPatch: 'finger-bass',
+    steps68: makeBass(
+      [1, null, null, 5, null, 3, 1, null, 8, null, 7, null],
+      [106, 0, 0, 78, 0, 72, 98, 0, 86, 0, 74, 0],
+      2,
+      [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0]
+    ),
+    steps44: makeBass(
+      [1, null, null, 5, null, null, 8, null, 1, null, 5, null, null, 3, 5, null],
+      [108, 0, 0, 82, 0, 0, 88, 0, 98, 0, 84, 0, 0, 76, 78, 0],
+      2,
+      [0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    ),
+  },
+  {
+    id: 'walking-link',
+    label: 'Walking Link',
+    subtitle: 'Melodic passing lines',
+    defaultPatch: 'upright-bass',
+    steps68: makeBass(
+      [1, null, 2, 3, null, 5, 6, null, 5, 3, null, 2],
+      [100, 0, 74, 88, 0, 84, 92, 0, 82, 78, 0, 76],
+      2
+    ),
+    steps44: makeBass(
+      [1, null, null, null, 3, null, null, null, 5, null, null, null, 7, null, 6, null],
+      [102, 0, 0, 0, 88, 0, 0, 0, 94, 0, 0, 0, 82, 0, 74, 0],
+      3
+    ),
+  },
+  {
+    id: 'pick-drive',
+    label: 'Pick Drive',
+    subtitle: 'Steady 8th-note push',
+    defaultPatch: 'indie-pick',
+    steps68: makeBass(
+      [1, null, 1, null, 5, null, 1, null, 1, null, 5, 3],
+      [110, 0, 86, 0, 94, 0, 104, 0, 86, 0, 92, 78],
+      1
+    ),
+    steps44: makeBass(
+      [1, null, 1, null, 1, null, 5, null, 1, null, 1, null, 5, null, 3, null],
+      [110, 0, 88, 0, 96, 0, 90, 0, 104, 0, 88, 0, 94, 0, 84, 0],
+      2
+    ),
+  },
+];
+
+export type KeysStyleId = 'pad-sustain' | 'rhythm-chop' | 'arpeggio';
+
+export interface KeysStyleProfile {
+  id: KeysStyleId;
+  label: string;
+  subtitle: string;
+  steps68: SynthStep[];
+  steps44: SynthStep[];
+}
+
+export const KEYS_STYLE_PROFILES: KeysStyleProfile[] = [
+  {
+    id: 'pad-sustain',
+    label: 'Pad Sustain',
+    subtitle: 'Whole-bar lush chords',
+    steps68: makeSynth([86, 0, 0, 0, 0, 0, 76, 0, 0, 0, 0, 0], 6, 'chord'),
+    steps44: makeSynth([88, 0, 0, 0, 0, 0, 0, 0, 76, 0, 0, 0, 0, 0, 0, 0], 8, 'chord'),
+  },
+  {
+    id: 'rhythm-chop',
+    label: 'Rhythm Chop',
+    subtitle: 'Indie off-beat stabs',
+    steps68: makeSynth([90, 0, 62, 0, 82, 0, 88, 0, 60, 0, 78, 0], 2, 'chord'),
+    steps44: makeSynth([92, 0, 68, 0, 0, 0, 86, 0, 0, 0, 76, 0, 88, 0, 66, 0], 2, 'chord'),
+  },
+  {
+    id: 'arpeggio',
+    label: 'Arpeggio',
+    subtitle: 'Flowing broken voicings',
+    steps68: makeSynth([86, 0, 70, 0, 78, 0, 84, 0, 72, 0, 80, 0], 2, 'arp'),
+    steps44: makeSynth([88, 0, 72, 0, 80, 0, 74, 0, 86, 0, 72, 0, 82, 0, 76, 0], 2, 'arp'),
+  },
+];
+
+export interface ThaiIndieFeelPack extends StyleDnaPack {
+  referenceArtists: string;
+  description: string;
+  recommendedGrooveFeel: 'tight' | 'laid-back-68' | 'neo-soul';
+  recommendedBassStyle: BassStyleId;
+  recommendedKeysStyle: KeysStyleId;
+}
+
+export const THAI_INDIE_FEELS: ThaiIndieFeelPack[] = [
+  {
+    schemaVersion: 1,
+    id: 'indie-chill',
+    name: 'Indie Chill',
+    tag: 'Warm Pocket',
+    referenceArtists: 'Whal & Dolph / SERIOUS BACON',
+    description: 'Warm laid-back 4/4 pocket with soft rimshot texture',
+    defaultSig: '4/4',
+    bpm: 88,
+    key: 'C',
+    swing: 18,
+    density: 62,
+    chords: ['Cmaj7', 'Am7', 'Fmaj7', 'G6'],
+    recommendedGrooveFeel: 'neo-soul',
+    recommendedBassStyle: 'indie-bounce',
+    recommendedKeysStyle: 'pad-sustain',
+    defaultPatches: { bass: 'finger-bass', keys: 'rhodes-ep' },
+    drums68: {
+      kick: [100, 0, 0, 0, 0, 60, 0, 0, 82, 0, 0, 0],
+      snare: [0, 0, 0, 0, 0, 0, 88, 0, 0, 0, 0, 0],
+      hihatClosed: [74, 0, 56, 0, 68, 0, 74, 0, 54, 0, 64, 0],
+      hihatOpen: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 62],
+      perc: [0, 0, 0, 0, 0, 0, 78, 0, 0, 0, 52, 0],
+    },
+    drums44: {
+      kick: [102, 0, 0, 0, 0, 0, 64, 0, 88, 0, 0, 0, 0, 0, 54, 0],
+      snare: [0, 0, 0, 0, 84, 0, 0, 38, 0, 0, 0, 0, 88, 0, 0, 0],
+      hihatClosed: [76, 0, 54, 0, 72, 0, 52, 0, 74, 0, 56, 0, 70, 0, 54, 0],
+      hihatOpen: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 66, 0],
+      perc: [0, 0, 0, 0, 72, 0, 0, 0, 0, 0, 0, 0, 74, 0, 0, 0],
+    },
+    bass68: BASS_STYLE_PROFILES[1].steps68,
+    bass44: BASS_STYLE_PROFILES[1].steps44,
+    synth68: KEYS_STYLE_PROFILES[0].steps68,
+    synth44: KEYS_STYLE_PROFILES[0].steps44,
+    microTimingMs: { snare: 5, hihatClosed: 1.5, perc: 3, bass: 2, keys: 3 },
+    velocityProfile: { accentBoost: 8, ghostScale: 0.85, bassVariation: 8 },
+  },
+  {
+    schemaVersion: 1,
+    id: 'dream-pop',
+    name: 'Dream Pop',
+    tag: 'Airy Flow',
+    referenceArtists: 'Dept / YEW',
+    description: 'Airy flowing hi-hat feel with shimmering sustained chords',
+    defaultSig: '4/4',
+    bpm: 108,
+    key: 'D',
+    swing: 10,
+    density: 74,
+    chords: ['Dmaj7', 'Bm7', 'Gmaj7', 'A6'],
+    recommendedGrooveFeel: 'neo-soul',
+    recommendedBassStyle: 'indie-bounce',
+    recommendedKeysStyle: 'arpeggio',
+    defaultPatches: { bass: 'finger-bass', keys: 'clean-guitar' },
+    drums68: {
+      kick: [104, 0, 0, 0, 0, 62, 0, 0, 88, 0, 0, 0],
+      snare: [0, 0, 0, 0, 0, 0, 96, 0, 0, 0, 42, 0],
+      hihatClosed: [86, 0, 64, 0, 78, 0, 84, 0, 66, 0, 74, 0],
+      hihatOpen: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 78],
+      perc: [0, 0, 0, 52, 0, 0, 0, 0, 0, 48, 0, 0],
+    },
+    drums44: {
+      kick: [108, 0, 0, 0, 0, 0, 70, 0, 98, 0, 68, 0, 0, 0, 60, 0],
+      snare: [0, 0, 0, 0, 98, 0, 0, 40, 0, 0, 0, 0, 102, 0, 0, 38],
+      hihatClosed: [84, 48, 66, 0, 82, 46, 68, 0, 84, 48, 66, 0, 80, 46, 0, 0],
+      hihatOpen: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 80, 0],
+      perc: [0, 0, 0, 0, 0, 0, 52, 0, 0, 0, 0, 0, 0, 0, 48, 0],
+    },
+    bass68: BASS_STYLE_PROFILES[1].steps68,
+    bass44: BASS_STYLE_PROFILES[1].steps44,
+    synth68: KEYS_STYLE_PROFILES[2].steps68,
+    synth44: KEYS_STYLE_PROFILES[2].steps44,
+    microTimingMs: { snare: 3.5, hihatClosed: -1, bass: 1, keys: 2 },
+    velocityProfile: { accentBoost: 10, ghostScale: 0.88, bassVariation: 7 },
+  },
+  {
+    schemaVersion: 1,
+    id: 'slow-68',
+    name: 'Slow 6/8',
+    tag: '6/8 Ballad',
+    referenceArtists: 'Anatomy Rabbit / PURPEECH',
+    description: 'Emotional 6/8 sway built for late-night indie ballads',
+    defaultSig: '6/8',
+    bpm: 120,
+    key: 'C',
+    swing: 12,
+    density: 68,
+    chords: ['Cmaj7', 'Am7', 'Fmaj7', 'G6'],
+    recommendedGrooveFeel: 'laid-back-68',
+    recommendedBassStyle: 'root-steady',
+    recommendedKeysStyle: 'pad-sustain',
+    defaultPatches: { bass: 'finger-bass', keys: 'rhodes-ep' },
+    drums68: {
+      kick: [108, 0, 0, 0, 0, 62, 0, 0, 86, 0, 0, 0],
+      snare: [0, 0, 0, 0, 0, 0, 102, 0, 0, 0, 44, 0],
+      hihatClosed: [86, 0, 64, 0, 74, 0, 84, 0, 62, 0, 68, 0],
+      hihatOpen: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 78],
+      perc: [0, 0, 0, 56, 0, 0, 0, 0, 0, 52, 0, 0],
+    },
+    drums44: {
+      kick: [108, 0, 0, 0, 0, 0, 72, 0, 96, 0, 0, 0, 0, 0, 58, 0],
+      snare: [0, 0, 0, 0, 102, 0, 0, 42, 0, 0, 0, 0, 104, 0, 0, 0],
+      hihatClosed: [86, 0, 62, 0, 80, 0, 64, 0, 86, 0, 62, 0, 78, 0, 60, 0],
+      hihatOpen: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 82, 0],
+      perc: [0, 0, 0, 0, 0, 0, 56, 0, 0, 0, 0, 0, 0, 0, 52, 0],
+    },
+    bass68: BASS_STYLE_PROFILES[0].steps68,
+    bass44: BASS_STYLE_PROFILES[0].steps44,
+    synth68: KEYS_STYLE_PROFILES[0].steps68,
+    synth44: KEYS_STYLE_PROFILES[0].steps44,
+    microTimingMs: { snare: 4.5, hihatClosed: -1.5, bass: 1.5, keys: 2 },
+    velocityProfile: { accentBoost: 10, ghostScale: 0.88, bassVariation: 8 },
+  },
+  {
+    schemaVersion: 1,
+    id: 'acoustic-pop',
+    name: 'Acoustic Pop',
+    tag: 'Rimshot Groove',
+    referenceArtists: 'fellow fellow',
+    description: 'Gentle acoustic rimshot pulse with crisp light hats',
+    defaultSig: '4/4',
+    bpm: 96,
+    key: 'G',
+    swing: 14,
+    density: 58,
+    chords: ['Gmaj7', 'Em7', 'Cmaj7', 'D6'],
+    recommendedGrooveFeel: 'neo-soul',
+    recommendedBassStyle: 'walking-link',
+    recommendedKeysStyle: 'rhythm-chop',
+    defaultPatches: { bass: 'upright-bass', keys: 'clean-guitar' },
+    drums68: {
+      kick: [98, 0, 0, 0, 0, 0, 82, 0, 0, 0, 56, 0],
+      snare: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      hihatClosed: [74, 0, 54, 0, 62, 0, 72, 0, 54, 0, 60, 0],
+      hihatOpen: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 58],
+      perc: [0, 0, 0, 66, 0, 0, 92, 0, 0, 0, 58, 0],
+    },
+    drums44: {
+      kick: [100, 0, 0, 0, 0, 0, 62, 0, 92, 0, 0, 0, 0, 0, 0, 0],
+      snare: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      hihatClosed: [78, 0, 52, 0, 70, 0, 50, 0, 76, 0, 52, 0, 68, 0, 50, 0],
+      hihatOpen: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64, 0],
+      perc: [0, 0, 0, 0, 96, 0, 0, 48, 0, 0, 0, 0, 98, 0, 0, 44],
+    },
+    bass68: BASS_STYLE_PROFILES[2].steps68,
+    bass44: BASS_STYLE_PROFILES[2].steps44,
+    synth68: KEYS_STYLE_PROFILES[1].steps68,
+    synth44: KEYS_STYLE_PROFILES[1].steps44,
+    microTimingMs: { perc: 3.5, hihatClosed: 1, bass: 1.5, keys: 2 },
+    velocityProfile: { accentBoost: 9, ghostScale: 0.86, bassVariation: 8 },
+  },
+  {
+    schemaVersion: 1,
+    id: 'indie-groove',
+    name: 'Indie Groove',
+    tag: 'Tight Sync',
+    referenceArtists: 'Modern Thai Indie',
+    description: 'Tight syncopated pocket with bouncy ghost notes & bass',
+    defaultSig: '4/4',
+    bpm: 114,
+    key: 'A',
+    swing: 22,
+    density: 78,
+    chords: ['Amaj7', 'F#m7', 'Dmaj7', 'E6'],
+    recommendedGrooveFeel: 'tight',
+    recommendedBassStyle: 'indie-bounce',
+    recommendedKeysStyle: 'rhythm-chop',
+    defaultPatches: { bass: 'finger-bass', keys: 'rhodes-ep' },
+    drums68: {
+      kick: [110, 0, 0, 74, 0, 0, 92, 0, 0, 78, 0, 0],
+      snare: [0, 0, 0, 100, 0, 46, 0, 0, 0, 106, 0, 48],
+      hihatClosed: [92, 60, 76, 84, 60, 72, 90, 58, 76, 84, 60, 68],
+      hihatOpen: [0, 0, 0, 0, 0, 76, 0, 0, 0, 0, 0, 80],
+      perc: [0, 0, 64, 0, 0, 0, 0, 0, 68, 0, 56, 0],
+    },
+    drums44: {
+      kick: [112, 0, 0, 68, 0, 0, 84, 0, 106, 0, 72, 0, 0, 0, 76, 0],
+      snare: [0, 0, 0, 0, 108, 0, 0, 48, 0, 42, 0, 0, 110, 0, 0, 52],
+      hihatClosed: [90, 56, 74, 54, 86, 54, 76, 56, 90, 56, 74, 54, 84, 56, 0, 0],
+      hihatOpen: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 84, 0],
+      perc: [0, 0, 62, 0, 0, 0, 0, 0, 0, 0, 66, 0, 0, 56, 0, 0],
+    },
+    bass68: BASS_STYLE_PROFILES[1].steps68,
+    bass44: BASS_STYLE_PROFILES[1].steps44,
+    synth68: KEYS_STYLE_PROFILES[1].steps68,
+    synth44: KEYS_STYLE_PROFILES[1].steps44,
+    microTimingMs: { snare: 2.5, hihatClosed: -1.5, bass: -0.5, keys: 1 },
+    velocityProfile: { accentBoost: 11, ghostScale: 0.9, bassVariation: 7 },
+  },
+  {
+    schemaVersion: 1,
+    id: 'pop-rock-chorus',
+    name: 'Pop-Rock',
+    tag: 'Driving Chorus',
+    referenceArtists: 'Full-Kit Indie Chorus',
+    description: 'Driving full-kit open-hat chorus energy for big hooks',
+    defaultSig: '4/4',
+    bpm: 122,
+    key: 'E',
+    swing: 6,
+    density: 86,
+    chords: ['Emaj7', 'C#m7', 'Amaj7', 'B6'],
+    recommendedGrooveFeel: 'tight',
+    recommendedBassStyle: 'pick-drive',
+    recommendedKeysStyle: 'pad-sustain',
+    defaultPatches: { bass: 'indie-pick', keys: 'grand-piano' },
+    drums68: {
+      kick: [116, 0, 78, 0, 0, 74, 102, 0, 88, 0, 72, 0],
+      snare: [0, 0, 0, 0, 0, 52, 112, 0, 0, 0, 0, 58],
+      hihatClosed: [88, 66, 74, 82, 66, 74, 86, 66, 72, 82, 66, 0],
+      hihatOpen: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 92],
+      perc: [74, 0, 0, 0, 0, 0, 68, 0, 0, 0, 0, 0],
+    },
+    drums44: {
+      kick: [116, 0, 80, 0, 0, 0, 86, 0, 112, 0, 78, 0, 0, 0, 84, 0],
+      snare: [0, 0, 0, 0, 114, 0, 0, 54, 0, 0, 0, 0, 116, 0, 0, 60],
+      hihatClosed: [84, 0, 0, 0, 82, 0, 0, 0, 84, 0, 0, 0, 82, 0, 0, 0],
+      hihatOpen: [0, 0, 82, 0, 0, 0, 84, 0, 0, 0, 82, 0, 0, 0, 92, 0],
+      perc: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    },
+    bass68: BASS_STYLE_PROFILES[3].steps68,
+    bass44: BASS_STYLE_PROFILES[3].steps44,
+    synth68: KEYS_STYLE_PROFILES[0].steps68,
+    synth44: KEYS_STYLE_PROFILES[0].steps44,
+    microTimingMs: { snare: 2, hihatClosed: -1, bass: -0.5, keys: 1 },
+    velocityProfile: { accentBoost: 12, ghostScale: 0.88, bassVariation: 6 },
+  },
+];
+

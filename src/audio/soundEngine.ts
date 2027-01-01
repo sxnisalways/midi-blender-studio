@@ -230,14 +230,15 @@ function buildDrumSamples(ctx: AudioContext): Record<DrumSampleKey, AudioBuffer>
     ohh[i] = hp * Math.exp(-t * 9.5) * 0.48;
   }
 
-  // Rim / clap perc
-  const percBuf = ctx.createBuffer(1, Math.floor(sr * 0.16), sr);
+  // Crisp acoustic Rimshot / Side Stick (MIDI 37)
+  const percBuf = ctx.createBuffer(1, Math.floor(sr * 0.11), sr);
   const perc = percBuf.getChannelData(0);
   for (let i = 0; i < perc.length; i++) {
     const t = i / sr;
-    const ping = Math.sin(2 * Math.PI * 760 * t) * Math.exp(-t * 36) * 0.42;
-    const clap = (Math.random() * 2 - 1) * Math.exp(-t * 28) * 0.38;
-    perc[i] = (ping + clap) * 0.8;
+    const stickClick = Math.sin(2 * Math.PI * 1680 * t) * Math.exp(-t * 110) * 0.52;
+    const woodBody = Math.sin(2 * Math.PI * 410 * t) * Math.exp(-t * 58) * 0.45;
+    const transient = (Math.random() * 2 - 1) * Math.exp(-t * 160) * 0.28;
+    perc[i] = Math.tanh((stickClick + woodBody + transient) * 1.15) * 0.82;
   }
 
   // Mid tom (MIDI 47)
@@ -766,6 +767,111 @@ export class SoundEngine {
     } else {
       this.triggerKeysVoice(60, now, 0.42, 0.78);
     }
+  }
+
+  /**
+   * Triggers a single live audition note using the track's active SF2 slot
+   * when loaded, or the built-in Web Audio sample/synth fallback.
+   */
+  async triggerLiveNote(
+    track: 'keys' | 'bass' | 'drums',
+    midiNote: number,
+    velocity = 96,
+    durationMs = 420
+  ): Promise<void> {
+    await this.ensureAudioReady();
+    if (!this.ctx) return;
+
+    const note = Math.max(0, Math.min(127, Math.round(midiNote)));
+    const vel = Math.max(1, Math.min(127, Math.round(velocity)));
+    const durMs = Math.max(40, Math.round(durationMs));
+    const synth = this.getSynthForTrack(track);
+
+    if (synth) {
+      const ch = track === 'drums' ? 9 : track === 'bass' ? 0 : 1;
+      synth.noteOn(ch, note, vel);
+      const offTimer = setTimeout(() => {
+        try {
+          synth.noteOff(ch, note);
+        } catch {
+          // ignore
+        }
+        this.activeTimeouts.delete(offTimer);
+      }, durMs);
+      this.activeTimeouts.add(offTimer);
+      return;
+    }
+
+    const now = this.ctx.currentTime + 0.004;
+    const normVel = vel / 127;
+    if (track === 'drums') {
+      const lane: DrumLane =
+        note === 36
+          ? 'kick'
+          : note === 38
+          ? 'snare'
+          : note === 42
+          ? 'hihatClosed'
+          : note === 46 || note === 49
+          ? 'hihatOpen'
+          : 'perc';
+      this.triggerDrumSample(lane, now, normVel, note);
+    } else if (track === 'bass') {
+      this.triggerBassVoice(note, now, durMs / 1000, normVel);
+    } else {
+      this.triggerKeysVoice(note, now, durMs / 1000, normVel);
+    }
+  }
+
+  /**
+   * Triggers a live chord voicing (with a subtle natural strum spread)
+   * using the keys SF2 slot when loaded, or the built-in keys synth fallback.
+   */
+  async triggerLiveChord(
+    midiNotes: number[],
+    velocity = 90,
+    durationMs = 680
+  ): Promise<void> {
+    if (!midiNotes.length) return;
+    await this.ensureAudioReady();
+    if (!this.ctx) return;
+
+    const vel = Math.max(1, Math.min(127, Math.round(velocity)));
+    const durMs = Math.max(80, Math.round(durationMs));
+    const synth = this.getSynthForTrack('keys');
+
+    if (synth) {
+      midiNotes.forEach((rawNote, idx) => {
+        const note = Math.max(0, Math.min(127, Math.round(rawNote)));
+        const delayMs = idx * 14;
+        const onTimer = setTimeout(() => {
+          try {
+            synth.noteOn(1, note, vel);
+          } catch {
+            // ignore
+          }
+          this.activeTimeouts.delete(onTimer);
+        }, delayMs);
+        const offTimer = setTimeout(() => {
+          try {
+            synth.noteOff(1, note);
+          } catch {
+            // ignore
+          }
+          this.activeTimeouts.delete(offTimer);
+        }, delayMs + durMs);
+        this.activeTimeouts.add(onTimer);
+        this.activeTimeouts.add(offTimer);
+      });
+      return;
+    }
+
+    const now = this.ctx.currentTime + 0.004;
+    const normVel = (vel / 127) * 0.72;
+    midiNotes.forEach((rawNote, idx) => {
+      const note = Math.max(0, Math.min(127, Math.round(rawNote)));
+      this.triggerKeysVoice(note, now + idx * 0.014, durMs / 1000, normVel);
+    });
   }
 
   setSequenceConfig(config: SequenceConfig): void {

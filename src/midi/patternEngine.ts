@@ -9,14 +9,18 @@ import {
   voiceLeadProgression,
 } from '../audio/humanizer';
 import {
+  BASS_STYLE_PROFILES,
   BassPatchId,
   BassStep,
+  BassStyleId,
   DRUM_LANES,
   DrumLane,
   DrumPattern,
   getStepsPerBar,
   getTicksPerBar,
+  KEYS_STYLE_PROFILES,
   KeysPatchId,
+  KeysStyleId,
   MicroTimingProfile,
   MusicalKey,
   parseRomanChord,
@@ -50,6 +54,9 @@ export interface SequenceConfig {
   synth: SynthStep[];
   bassPatch: BassPatchId;
   keysPatch: KeysPatchId;
+  bassStyle?: BassStyleId;
+  keysStyle?: KeysStyleId;
+  mutedDrumLanes?: Partial<Record<DrumLane, boolean>>;
   seed?: number;
   ppqn?: number;
   microTimingMs?: MicroTimingProfile;
@@ -167,6 +174,23 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
   const h = clamp(config.humanize, 0, 100) / 100;
   const grooveFeel: GrooveFeelId = config.grooveFeel ?? 'laid-back-68';
   const autoFill = config.autoFill !== false;
+  const mutedDrumLanes = config.mutedDrumLanes ?? {};
+  const bassStyleProfile = config.bassStyle
+    ? BASS_STYLE_PROFILES.find((p) => p.id === config.bassStyle)
+    : undefined;
+  const keysStyleProfile = config.keysStyle
+    ? KEYS_STYLE_PROFILES.find((p) => p.id === config.keysStyle)
+    : undefined;
+  const effectiveBassSteps = bassStyleProfile
+    ? config.timeSig === '6/8'
+      ? bassStyleProfile.steps68
+      : bassStyleProfile.steps44
+    : config.bass;
+  const effectiveSynthSteps = keysStyleProfile
+    ? config.timeSig === '6/8'
+      ? keysStyleProfile.steps68
+      : keysStyleProfile.steps44
+    : config.synth;
 
   const parsedChords = Array.from({ length: config.bars }, (_, bar) => {
     const chordSymbol = config.chords[bar % config.chords.length] ?? 'Imaj7';
@@ -196,6 +220,7 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
     // DRUMS (MIDI Channel 10 -> index 9)
     if (isTrackAudible('drums', config.mixer)) {
       for (const lane of DRUM_LANES) {
+        if (mutedDrumLanes[lane.id]) continue;
         const lanePattern = config.drums[lane.id];
         for (let step = 0; step < stepsPerBar; step++) {
           if (applyBar4Fill && lane.id === 'hihatClosed' && fillSpecs.suppressHatSteps.has(step)) {
@@ -249,7 +274,13 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
       }
 
       // Bar 1 / phrase start Crash accent
-      if (h > 0 && autoFill && isPhraseStart && (config.drums.hihatOpen[0] ?? 0) <= 0) {
+      if (
+        !mutedDrumLanes.hihatOpen &&
+        h > 0 &&
+        autoFill &&
+        isPhraseStart &&
+        (config.drums.hihatOpen[0] ?? 0) <= 0
+      ) {
         const crashBaseVel = Math.round(64 + 24 * h);
         const hum = humanizeNote({
           humanizePct: config.humanize,
@@ -288,6 +319,9 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
       // Bar 4 / phrase end Auto Fill
       if (applyBar4Fill) {
         for (const spec of fillSpecs.hits) {
+          if (mutedDrumLanes[spec.role]) {
+            continue;
+          }
           if (spec.skipIfBaseSnare && (config.drums.snare[spec.step] ?? 0) > 0) {
             continue;
           }
@@ -336,7 +370,7 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
       }
 
       // Intentional subtle snare ghost notes (velocity 25–45) when humanize > 0
-      if (h > 0) {
+      if (!mutedDrumLanes.snare && h > 0) {
         const ghostThreshold = 0.3 + 0.45 * h;
         for (const step of ghostCandidateSteps) {
           if ((config.drums.snare[step] ?? 0) > 0 || fillSnareSteps.has(step)) {
@@ -392,7 +426,7 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
     // BASS (MIDI Channel 1 -> index 0)
     if (isTrackAudible('bass', config.mixer)) {
       for (let step = 0; step < stepsPerBar; step++) {
-        const bassStep = config.bass[step];
+        const bassStep = effectiveBassSteps[step];
         if (!bassStep || bassStep.degree === null || bassStep.velocity <= 0) continue;
 
         const midiNote = resolveBassMidi(bassStep, chord);
@@ -445,9 +479,9 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
         const lastStep = stepsPerBar - 1;
         const nextChord = parsedChords[(bar + 1) % config.bars];
         const lastStepOccupied =
-          Boolean(config.bass[lastStep]) &&
-          config.bass[lastStep].degree !== null &&
-          config.bass[lastStep].velocity > 0;
+          Boolean(effectiveBassSteps[lastStep]) &&
+          effectiveBassSteps[lastStep].degree !== null &&
+          effectiveBassSteps[lastStep].velocity > 0;
 
         if (!lastStepOccupied && nextChord.bassMidi !== chord.bassMidi) {
           const approachMidi = Math.round(
@@ -510,12 +544,13 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
     if (isTrackAudible('keys', config.mixer)) {
       const triggeredSteps: number[] = [];
       for (let s = 0; s < stepsPerBar; s++) {
-        const st = config.synth[s];
+        const st = effectiveSynthSteps[s];
         if (st && st.trigger && st.velocity > 0) triggeredSteps.push(s);
       }
 
+      let arpCounter = 0;
       for (let step = 0; step < stepsPerBar; step++) {
-        const synthStep = config.synth[step];
+        const synthStep = effectiveSynthSteps[step];
         if (!synthStep || !synthStep.trigger || synthStep.velocity <= 0) continue;
 
         const strumDirection: StrumDirection =
@@ -526,7 +561,11 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
         const swingMs = getSwingOffsetMs(step, config.timeSig, config.swing, effectiveBpm);
         const swingTicks = msToTicks(swingMs, effectiveBpm, ppqn);
         const gate = Math.max(1, synthStep.gateSteps ?? 4);
-        const chordNotes = voiceLedChords[bar];
+        const fullChordNotes = voiceLedChords[bar];
+        const notesToPlay =
+          synthStep.voiceMode === 'arp' && fullChordNotes.length > 0
+            ? [fullChordNotes[arpCounter++ % fullChordNotes.length]]
+            : fullChordNotes;
 
         // Determine next chord/trigger boundary for natural release gap (30–60 ms)
         const nextTriggerStep = triggeredSteps.find((s) => s > step);
@@ -537,7 +576,7 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
         const releaseGapMs = 30 + 30 * h;
         const releaseGapTicks = h > 0 ? msToTicks(releaseGapMs, effectiveBpm, ppqn) : 0;
 
-        chordNotes.forEach((midiNote, idx) => {
+        notesToPlay.forEach((midiNote, idx) => {
           const hum = humanizeNote({
             humanizePct: config.humanize,
             timeSig: config.timeSig,
@@ -548,7 +587,7 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
             role: 'keys',
             baseVelocity: synthStep.velocity,
             chordToneIndex: idx,
-            chordSize: chordNotes.length,
+            chordSize: notesToPlay.length,
             keysPatch: config.keysPatch,
             seed,
             microTimingBiasMs: config.microTimingMs?.keys,

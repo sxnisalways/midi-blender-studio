@@ -2,18 +2,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BassPatchId,
   BassStep,
+  BassStyleId,
   blendStyleDna,
   BUILT_IN_PRESETS,
   cloneDrumPattern,
   DrumLane,
   DrumPattern,
-  exportStyleDnaJson,
   getStepsPerBar,
-  importStyleDnaJson,
   KeysPatchId,
+  KeysStyleId,
   MusicalKey,
-  StyleDnaPack,
   SynthStep,
+  THAI_INDIE_FEELS,
   TimeSignature,
 } from './data/styleDna';
 import {
@@ -85,12 +85,15 @@ import {
   ProjectRecord,
   saveProject,
 } from './storage/projectStore';
+import { X } from 'lucide-react';
 import { TransportBar } from './components/TransportBar';
 import { SectionBar } from './components/SectionBar';
-import { TrackTimeline } from './components/TrackTimeline';
-import { FocusDrawer, FocusDrawerTab } from './components/FocusDrawer';
-import { StyleDnaDeck } from './components/StyleDnaDeck';
+import { SelectedTrackId, TrackTimeline } from './components/TrackTimeline';
+import { FocusDrawer } from './components/FocusDrawer';
+import { ChordEditor } from './components/ChordEditor';
 import { DrumMatrix } from './components/DrumMatrix';
+import { BassBoard } from './components/BassBoard';
+import { KeysBoard } from './components/KeysBoard';
 import { MixerFxRack } from './components/MixerFxRack';
 import { StemLibraryPanel } from './components/StemLibraryPanel';
 import { ProjectDrawerPanel } from './components/ProjectDrawerPanel';
@@ -107,10 +110,10 @@ interface HistorySnapshot {
 }
 
 export function App() {
-  const [presets, setPresets] = useState<StyleDnaPack[]>(BUILT_IN_PRESETS);
-  const [activePresetId, setActivePresetId] = useState<string>(DEFAULT_PRESET.id);
-  const [blendPresetId, setBlendPresetId] = useState<string>(BUILT_IN_PRESETS[1].id);
-  const [blendPct, setBlendPct] = useState<number>(0);
+  const [presets] = useState(BUILT_IN_PRESETS);
+  const [activePresetId] = useState<string>(DEFAULT_PRESET.id);
+  const [blendPresetId] = useState<string>(BUILT_IN_PRESETS[1].id);
+  const [blendPct] = useState<number>(0);
 
   const [timeSig, setTimeSig] = useState<TimeSignature>(DEFAULT_PRESET.defaultSig);
   const [bpm, setBpm] = useState<number>(DEFAULT_PRESET.bpm);
@@ -170,10 +173,14 @@ export function App() {
   const [metronomeEnabled, setMetronomeEnabled] = useState<boolean>(false);
   const tapTimestampsRef = useRef<number[]>([]);
 
-  // Track view & Bottom Focus Drawer state
-  const [selectedTrack, setSelectedTrack] = useState<TrackId>('drums');
-  const [activeDrawerTab, setActiveDrawerTab] = useState<FocusDrawerTab>('drums');
+  // Track view, Bottom Instrument Board & Utility Overlay state
+  const [selectedTrack, setSelectedTrack] = useState<SelectedTrackId>('drums');
+  const [utilityModal, setUtilityModal] = useState<'projects' | 'stems' | 'fx' | null>(null);
   const [drawerCollapsed, setDrawerCollapsed] = useState<boolean>(false);
+  const [activeFeelId, setActiveFeelId] = useState<string>('slow-68');
+  const [mutedDrumLanes, setMutedDrumLanes] = useState<Partial<Record<DrumLane, boolean>>>({});
+  const [bassStyle, setBassStyle] = useState<BassStyleId>('root-steady');
+  const [keysStyle, setKeysStyle] = useState<KeysStyleId>('pad-sustain');
 
   // Transport & playback state
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
@@ -212,10 +219,6 @@ export function App() {
   const [stemStatus, setStemStatus] = useState<string | null>(null);
   const [projects, setProjects] = useState<ProjectRecord[]>([]);
   const [projectStatus, setProjectStatus] = useState<string | null>(null);
-  const [dnaStatus, setDnaStatus] = useState<{
-    type: 'ok' | 'error';
-    message: string;
-  } | null>(null);
 
   const engineRef = useRef<SoundEngine | null>(null);
   const stemTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -375,6 +378,9 @@ export function App() {
       synth: activeSynth,
       bassPatch,
       keysPatch,
+      bassStyle,
+      keysStyle,
+      mutedDrumLanes,
       seed: 4201,
       microTimingMs: activePreset.microTimingMs,
       velocityProfile: activePreset.velocityProfile,
@@ -393,6 +399,9 @@ export function App() {
       activeSynth,
       bassPatch,
       keysPatch,
+      bassStyle,
+      keysStyle,
+      mutedDrumLanes,
       activePreset.microTimingMs,
       activePreset.velocityProfile,
       mixer,
@@ -651,52 +660,50 @@ export function App() {
     }
   }, []);
 
-  const handleSelectTrack = useCallback((track: TrackId) => {
+  const handleSelectTrack = useCallback((track: SelectedTrackId) => {
     setSelectedTrack(track);
     setDrawerCollapsed(false);
-    setActiveDrawerTab(track === 'drums' ? 'drums' : 'dna');
   }, []);
 
   const handleEditChordBar = useCallback((barIndex: number) => {
     setSelectedTrack('keys');
     setSelectedChordBar(barIndex);
     setDrawerCollapsed(false);
-    setActiveDrawerTab('dna');
   }, []);
 
-  const handleOpenDrawerTab = useCallback((tab: FocusDrawerTab) => {
-    setDrawerCollapsed(false);
-    setActiveDrawerTab(tab);
-  }, []);
-
-  const handleSelectPreset = useCallback(
-    (id: string) => {
-      const next = presets.find((p) => p.id === id);
-      if (!next) return;
+  const handleSelectThaiFeel = useCallback(
+    (feelId: string) => {
+      const feel = THAI_INDIE_FEELS.find((f) => f.id === feelId);
+      if (!feel) return;
       pushHistory();
-      setActivePresetId(next.id);
-      setBlendPct(0);
-      setTimeSig(next.defaultSig);
-      setBpm(next.bpm);
-      setMusicalKey(next.key);
-      setSwing(next.swing);
-      setDensity(next.density);
-      const starter = createStarterSections(next, next.defaultSig);
-      setSections(starter);
-      setActiveSectionId(starter[1]?.id ?? starter[0].id);
-      setBassOverride68(null);
-      setBassOverride44(null);
-      setSynthOverride68(null);
-      setSynthOverride44(null);
-      if (next.defaultPatches) {
-        setBassPatch(next.defaultPatches.bass);
-        setKeysPatch(next.defaultPatches.keys);
+      setActiveFeelId(feel.id);
+      setTimeSig(feel.defaultSig);
+      setBpm(feel.bpm);
+      setSwing(feel.swing);
+      setDensity(feel.density);
+      setGrooveFeel(feel.recommendedGrooveFeel);
+      setBassStyle(feel.recommendedBassStyle);
+      setKeysStyle(feel.recommendedKeysStyle);
+      if (feel.defaultPatches) {
+        setBassPatch(feel.defaultPatches.bass);
+        setKeysPatch(feel.defaultPatches.keys);
       }
-      setCurrentBar(0);
+      const pattern = feel.defaultSig === '6/8' ? feel.drums68 : feel.drums44;
+      setSections((prev) =>
+        prev.map((s) =>
+          s.id === activeSectionId
+            ? { ...s, drumPattern: cloneDrumPattern(pattern), density: feel.density }
+            : s
+        )
+      );
       setCurrentStep(0);
     },
-    [presets, pushHistory]
+    [pushHistory, activeSectionId]
   );
+
+  const handleToggleDrumLaneMute = useCallback((lane: DrumLane) => {
+    setMutedDrumLanes((prev) => ({ ...prev, [lane]: !prev[lane] }));
+  }, []);
 
   const handleChangeTimeSig = useCallback(
     (sig: TimeSignature) => {
@@ -713,52 +720,6 @@ export function App() {
       setCurrentStep(0);
     },
     [timeSig, activePreset, pushHistory]
-  );
-
-  const handleChangeBlendPct = useCallback(
-    (val: number) => {
-      setBlendPct(val);
-      const nextBlended = blendStyleDna(activePreset, blendPreset, val, timeSig, density);
-      setSections((prev) =>
-        prev.map((s) =>
-          s.id === activeSectionId
-            ? {
-                ...s,
-                drumPattern: cloneDrumPattern(nextBlended.drums),
-                chords: resizeSectionChords(nextBlended.chords, s.bars),
-              }
-            : s
-        )
-      );
-      setBassOverride68(null);
-      setBassOverride44(null);
-      setSynthOverride68(null);
-      setSynthOverride44(null);
-    },
-    [activePreset, blendPreset, timeSig, density, activeSectionId]
-  );
-
-  const handleSelectBlendPreset = useCallback(
-    (id: string) => {
-      setBlendPresetId(id);
-      const target = presets.find((p) => p.id === id) ?? presets[0];
-      const nextBlended = blendStyleDna(activePreset, target, blendPct, timeSig, density);
-      setSections((prev) =>
-        prev.map((s) =>
-          s.id === activeSectionId
-            ? {
-                ...s,
-                drumPattern: cloneDrumPattern(nextBlended.drums),
-              }
-            : s
-        )
-      );
-      setBassOverride68(null);
-      setBassOverride44(null);
-      setSynthOverride68(null);
-      setSynthOverride44(null);
-    },
-    [presets, activePreset, blendPct, timeSig, density, activeSectionId]
   );
 
   const handleChangeDensity = useCallback(
@@ -984,8 +945,7 @@ export function App() {
         const rows = await listStems();
         setStems(rows);
         flashStemStatus(`Saved "${name}"`);
-        setDrawerCollapsed(false);
-        setActiveDrawerTab('stems');
+        setUtilityModal('stems');
       } catch {
         flashStemStatus('Failed to save stem');
       }
@@ -1340,98 +1300,6 @@ export function App() {
     [playbackMode, sections, songBaseConfig, sequenceConfig]
   );
 
-  const handleImportDna = useCallback(
-    async (file: File) => {
-      try {
-        const raw = await file.text();
-        const result = importStyleDnaJson(raw);
-        if (!result.ok) {
-          setDnaStatus({
-            type: 'error',
-            message: `Invalid DNA: ${result.errors[0]}`,
-          });
-          return;
-        }
-        const imported = result.pack;
-        pushHistory();
-        setPresets((prev) => {
-          const exists = prev.some((p) => p.id === imported.id);
-          return exists
-            ? prev.map((p) => (p.id === imported.id ? imported : p))
-            : [...prev, imported];
-        });
-        setActivePresetId(imported.id);
-        setBlendPct(0);
-        setTimeSig(imported.defaultSig);
-        setBpm(imported.bpm);
-        setMusicalKey(imported.key);
-        setSwing(imported.swing);
-        setDensity(imported.density);
-        const starter = createStarterSections(imported, imported.defaultSig);
-        setSections(starter);
-        setActiveSectionId(starter[1]?.id ?? starter[0].id);
-        setBassOverride68(null);
-        setBassOverride44(null);
-        setSynthOverride68(null);
-        setSynthOverride44(null);
-        if (imported.defaultPatches) {
-          setBassPatch(imported.defaultPatches.bass);
-          setKeysPatch(imported.defaultPatches.keys);
-        }
-        setDnaStatus({ type: 'ok', message: `Loaded ${imported.name}` });
-      } catch {
-        setDnaStatus({ type: 'error', message: 'Failed to read JSON file' });
-      }
-    },
-    [pushHistory]
-  );
-
-  const handleExportDna = useCallback(() => {
-    const packToExport: StyleDnaPack = {
-      ...activePreset,
-      defaultSig: timeSig,
-      bpm,
-      key: musicalKey,
-      swing,
-      density,
-      chords: activeChords,
-      drums68: timeSig === '6/8' ? activeDrums : activePreset.drums68,
-      drums44: timeSig === '4/4' ? activeDrums : activePreset.drums44,
-      bass68: bassOverride68 ?? activePreset.bass68,
-      bass44: bassOverride44 ?? activePreset.bass44,
-      synth68: synthOverride68 ?? activePreset.synth68,
-      synth44: synthOverride44 ?? activePreset.synth44,
-      defaultPatches: { bass: bassPatch, keys: keysPatch },
-    };
-    const json = exportStyleDnaJson(packToExport);
-    const blob = new Blob([json], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${packToExport.id}-dna.json`;
-    a.style.display = 'none';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    setDnaStatus({ type: 'ok', message: `Exported ${packToExport.id}-dna.json` });
-  }, [
-    activePreset,
-    timeSig,
-    bpm,
-    musicalKey,
-    swing,
-    density,
-    activeChords,
-    activeDrums,
-    bassOverride68,
-    bassOverride44,
-    synthOverride68,
-    synthOverride44,
-    bassPatch,
-    keysPatch,
-  ]);
-
   const handleToggleAutoFill = useCallback(() => {
     updateActiveSection((sec) => ({ ...sec, autoFill: !sec.autoFill }));
   }, [updateActiveSection]);
@@ -1442,6 +1310,7 @@ export function App() {
 
   return (
     <div className="min-h-screen overflow-x-hidden bg-[#0E0F12] text-[#F8FAFC]">
+      {/* Zone 1 — Single-Row Top Bar */}
       <TransportBar
         isPlaying={isPlaying}
         isCountingIn={isCountingIn}
@@ -1470,14 +1339,19 @@ export function App() {
         engineMode={engineMode}
         sf2TotalMb={sf2TotalMb}
         sf2RamWarning={sf2RamWarning}
+        stemCount={stems.length}
+        projectCount={projects.length}
         onExportMidi={handleExportMidi}
-        onOpenDna={() => handleOpenDrawerTab('dna')}
-        onOpenFx={() => handleOpenDrawerTab('fx')}
+        onOpenProjects={() => setUtilityModal('projects')}
+        onOpenStems={() => setUtilityModal('stems')}
+        onOpenFx={() => setUtilityModal('fx')}
         currentBar={currentBar}
         currentStep={currentStep}
       />
 
+      {/* Zone 2 & Zone 3 */}
       <main className="mx-auto flex w-full max-w-[1440px] flex-col gap-3 px-3 py-3 pb-8 sm:px-4">
+        {/* Compact Song Section Tabs */}
         <SectionBar
           sections={sections}
           activeSectionId={activeSectionId}
@@ -1497,6 +1371,18 @@ export function App() {
           onToggleSectionBars={handleToggleSectionBars}
         />
 
+        {/* Inline Tappable Chord Strip (directly accessible without digging into a tab) */}
+        <ChordEditor
+          chords={activeChords}
+          bars={(activeSection?.bars ?? 4) as 4 | 8}
+          currentBar={currentBar}
+          selectedBarIndex={selectedChordBar}
+          onSelectBarIndex={setSelectedChordBar}
+          onUpdateChord={handleUpdateChord}
+          onApplyChordList={handleApplyChordList}
+        />
+
+        {/* 4-Track Timeline */}
         <TrackTimeline
           timeSig={timeSig}
           bars={displayedBars}
@@ -1537,12 +1423,10 @@ export function App() {
           onChangeAudioLoopMixer={handleChangeAudioLoopMixer}
         />
 
+        {/* Zone 3 — Context-Aware Bottom Instrument Board */}
         <FocusDrawer
-          activeTab={activeDrawerTab}
+          selectedTrack={selectedTrack}
           collapsed={drawerCollapsed}
-          stemCount={stems.length}
-          projectCount={projects.length}
-          onChangeTab={handleOpenDrawerTab}
           onToggleCollapsed={() => setDrawerCollapsed((prev) => !prev)}
           drumsPanel={
             <DrumMatrix
@@ -1551,92 +1435,226 @@ export function App() {
               currentStep={currentStep}
               isPlaying={isPlaying}
               autoFill={autoFill}
+              activeFeelId={activeFeelId}
+              mutedDrumLanes={mutedDrumLanes}
+              density={density}
+              humanize={humanize}
+              onSelectFeel={handleSelectThaiFeel}
+              onToggleLaneMute={handleToggleDrumLaneMute}
+              onChangeDensity={handleChangeDensity}
+              onChangeHumanize={setHumanize}
               onToggleAutoFill={handleToggleAutoFill}
               onTogglePad={handleTogglePad}
               onSaveStem={() => handleSaveStem('drums')}
             />
           }
-          dnaPanel={
-            <StyleDnaDeck
-              presets={presets}
-              activePresetId={activePresetId}
-              blendPresetId={blendPresetId}
-              blendPct={blendPct}
-              swing={swing}
-              density={density}
-              chords={activeChords}
-              sectionBars={activeSection?.bars ?? 4}
-              currentBar={currentBar}
-              selectedChordBar={selectedChordBar}
+          bassPanel={
+            <BassBoard
+              bassStyle={bassStyle}
               bassPatch={bassPatch}
-              keysPatch={keysPatch}
-              onChangeBassPatch={setBassPatch}
-              onChangeKeysPatch={setKeysPatch}
-              onSaveStem={(track) => handleSaveStem(track)}
-              onSelectChordBar={setSelectedChordBar}
-              onUpdateChord={handleUpdateChord}
-              onApplyChordList={handleApplyChordList}
-              onSelectPreset={handleSelectPreset}
-              onSelectBlendPreset={handleSelectBlendPreset}
-              onChangeBlendPct={handleChangeBlendPct}
-              onChangeSwing={setSwing}
-              onChangeDensity={handleChangeDensity}
-              onImportDna={handleImportDna}
-              onExportDna={handleExportDna}
-              dnaStatus={dnaStatus}
-            />
-          }
-          stemsPanel={
-            <StemLibraryPanel
-              stems={stems}
-              stemStatus={stemStatus}
-              onSaveStem={handleSaveStem}
-              onLoadStem={handleLoadStem}
-              onDeleteStem={handleDeleteStem}
-            />
-          }
-          projectsPanel={
-            <ProjectDrawerPanel
-              projects={projects}
-              projectStatus={projectStatus}
-              onSaveProject={handleSaveProject}
-              onLoadProject={handleLoadProject}
-              onDeleteProject={handleDeleteProject}
-              onExportProjectJson={handleExportProjectJson}
-              onImportProjectJson={handleImportProjectJson}
-            />
-          }
-          fxPanel={
-            <MixerFxRack
-              grooveFeel={grooveFeel}
-              onChangeGrooveFeel={handleChangeGrooveFeel}
-              autoFill={autoFill}
-              onToggleAutoFill={handleToggleAutoFill}
-              swing={swing}
-              onChangeSwing={setSwing}
+              density={density}
               humanize={humanize}
+              onSelectBassStyle={(style) => {
+                setBassStyle(style);
+                setBassOverride68(null);
+                setBassOverride44(null);
+              }}
+              onChangeBassPatch={setBassPatch}
+              onChangeDensity={handleChangeDensity}
               onChangeHumanize={setHumanize}
-              reverb={reverb}
-              onChangeReverb={setReverb}
-              chorus={chorus}
-              onChangeChorus={setChorus}
-              tone={tone}
-              onChangeTone={setTone}
-              engineMode={engineMode}
-              sf2MetaBySlot={sf2MetaBySlot}
-              sf2LoadingSlot={sf2LoadingSlot}
-              sf2StatusBySlot={sf2StatusBySlot}
-              sf2PresetsBySlot={sf2PresetsBySlot}
-              sf2UploadError={sf2UploadError}
-              onSf2UploadError={setSf2UploadError}
-              onSelectSf2Preset={handleSelectSf2Preset}
-              onPreviewSf2Slot={handlePreviewSf2Slot}
-              onLoadSf2File={handleLoadSf2File}
-              onClearSf2={handleClearSf2}
+              onPreviewBass={() => {
+                engineRef.current?.triggerLiveNote('bass', 36, 104, 420).catch(() => {});
+              }}
+              onSaveStem={() => handleSaveStem('bass')}
             />
+          }
+          keysPanel={
+            <KeysBoard
+              musicalKey={musicalKey}
+              chords={activeChords}
+              keysStyle={keysStyle}
+              keysPatch={keysPatch}
+              onSelectKeysStyle={(style) => {
+                setKeysStyle(style);
+                setSynthOverride68(null);
+                setSynthOverride44(null);
+              }}
+              onChangeKeysPatch={setKeysPatch}
+              onTriggerNote={(midi, vel, dur) => {
+                engineRef.current?.triggerLiveNote('keys', midi, vel, dur).catch(() => {});
+              }}
+              onTriggerChord={(notes, vel, dur) => {
+                engineRef.current?.triggerLiveChord(notes, vel, dur).catch(() => {});
+              }}
+              onSaveStem={() => handleSaveStem('keys')}
+            />
+          }
+          audioLoopPanel={
+            <div data-testid="audio-loop-board" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#111214] p-3">
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-[#F8FAFC]">
+                  {audioLoopMeta ? audioLoopMeta.name : 'No audio loop loaded'}
+                </div>
+                <div className="font-lcd text-[10px] text-[#8C93A3]">
+                  {audioLoopMeta
+                    ? `${audioLoopMixer.sourceBpm} BPM · ${audioLoopMixer.syncBpm ? 'BPM Sync ON' : 'Original Speed'}`
+                    : 'Use "Load .wav" on the Audio Loop track above (WAV / MP3 / M4A)'}
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleChangeAudioLoopMixer({ syncBpm: !audioLoopMixer.syncBpm })}
+                  className={`font-lcd min-h-[44px] rounded-xl border px-3 text-xs font-bold transition ${
+                    audioLoopMixer.syncBpm
+                      ? 'border-[#1EA896] bg-[#1EA896]/20 text-[#4ED6C4]'
+                      : 'border-white/[0.1] bg-[#191B21] text-[#9BA1AE]'
+                  }`}
+                >
+                  Sync BPM: {audioLoopMixer.syncBpm ? 'ON' : 'OFF'}
+                </button>
+                <label className="flex items-center gap-2 rounded-xl border border-white/[0.08] bg-[#191B21] px-3 py-1.5">
+                  <span className="font-lcd text-[10px] text-[#9BA1AE]">SRC BPM</span>
+                  <input
+                    type="number"
+                    min={40}
+                    max={200}
+                    value={audioLoopMixer.sourceBpm}
+                    onChange={(e) =>
+                      handleChangeAudioLoopMixer({
+                        sourceBpm: Math.max(40, Math.min(200, Number(e.target.value) || 120)),
+                      })
+                    }
+                    className="font-lcd w-14 bg-transparent text-xs font-bold text-[#F8FAFC] focus:outline-none"
+                  />
+                </label>
+                {audioLoopMeta && (
+                  <button
+                    type="button"
+                    onClick={handleClearAudioLoop}
+                    className="min-h-[44px] rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 text-xs font-semibold text-rose-300 transition hover:bg-rose-500/20"
+                  >
+                    Clear Loop
+                  </button>
+                )}
+              </div>
+            </div>
           }
         />
       </main>
+
+      {/* Switchable Utility Overlay Modal (Projects / Stems / SF2 & FX) */}
+      {utilityModal && (
+        <div
+          data-testid={`utility-modal-${utilityModal}`}
+          role="dialog"
+          aria-modal="true"
+          aria-label={
+            utilityModal === 'projects'
+              ? 'Projects manager'
+              : utilityModal === 'stems'
+                ? 'Stem library'
+                : 'SF2 SoundFonts and FX rack'
+          }
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setUtilityModal(null);
+          }}
+          className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/70 p-3 pt-16 backdrop-blur-sm sm:p-6 sm:pt-20"
+        >
+          <div className="studio-glass w-full max-w-[960px] overflow-hidden rounded-2xl border border-white/[0.12] bg-[#14161B] shadow-2xl">
+            <div className="flex items-center justify-between gap-2 border-b border-white/[0.08] bg-[#181A20] px-4 py-2.5">
+              <div className="flex items-center gap-1.5">
+                {(['projects', 'stems', 'fx'] as const).map((tab) => (
+                  <button
+                    key={tab}
+                    type="button"
+                    data-testid={`modal-tab-${tab}`}
+                    onClick={() => setUtilityModal(tab)}
+                    className={`min-h-[40px] rounded-lg px-3 text-xs font-bold transition ${
+                      utilityModal === tab
+                        ? 'bg-[#22C55E] text-[#052E16]'
+                        : 'text-[#9BA1AE] hover:bg-white/[0.06] hover:text-white'
+                    }`}
+                  >
+                    {tab === 'projects'
+                      ? `Projects (${projects.length})`
+                      : tab === 'stems'
+                        ? `Stems (${stems.length})`
+                        : `SF2 / FX (${sf2TotalMb} MB)`}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                data-testid="utility-modal-close"
+                aria-label="Close overlay"
+                onClick={() => setUtilityModal(null)}
+                className="inline-flex h-[44px] w-[44px] items-center justify-center rounded-xl border border-white/[0.1] bg-[#0E0F12] text-[#D4D8E1] hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="max-h-[75vh] overflow-y-auto p-4">
+              {utilityModal === 'projects' && (
+                <ProjectDrawerPanel
+                  projects={projects}
+                  projectStatus={projectStatus}
+                  onSaveProject={handleSaveProject}
+                  onLoadProject={(proj) => {
+                    handleLoadProject(proj);
+                    setUtilityModal(null);
+                  }}
+                  onDeleteProject={handleDeleteProject}
+                  onExportProjectJson={handleExportProjectJson}
+                  onImportProjectJson={handleImportProjectJson}
+                />
+              )}
+              {utilityModal === 'stems' && (
+                <StemLibraryPanel
+                  stems={stems}
+                  stemStatus={stemStatus}
+                  onSaveStem={handleSaveStem}
+                  onLoadStem={(stem) => {
+                    handleLoadStem(stem);
+                    setUtilityModal(null);
+                  }}
+                  onDeleteStem={handleDeleteStem}
+                />
+              )}
+              {utilityModal === 'fx' && (
+                <MixerFxRack
+                  grooveFeel={grooveFeel}
+                  onChangeGrooveFeel={handleChangeGrooveFeel}
+                  autoFill={autoFill}
+                  onToggleAutoFill={handleToggleAutoFill}
+                  swing={swing}
+                  onChangeSwing={setSwing}
+                  humanize={humanize}
+                  onChangeHumanize={setHumanize}
+                  reverb={reverb}
+                  onChangeReverb={setReverb}
+                  chorus={chorus}
+                  onChangeChorus={setChorus}
+                  tone={tone}
+                  onChangeTone={setTone}
+                  engineMode={engineMode}
+                  sf2MetaBySlot={sf2MetaBySlot}
+                  sf2LoadingSlot={sf2LoadingSlot}
+                  sf2StatusBySlot={sf2StatusBySlot}
+                  sf2PresetsBySlot={sf2PresetsBySlot}
+                  sf2UploadError={sf2UploadError}
+                  onSf2UploadError={setSf2UploadError}
+                  onSelectSf2Preset={handleSelectSf2Preset}
+                  onPreviewSf2Slot={handlePreviewSf2Slot}
+                  onLoadSf2File={handleLoadSf2File}
+                  onClearSf2={handleClearSf2}
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -29,6 +29,8 @@ import type {
 import type { AudioLoopMixerState, EngineMode } from '../audio/soundEngine';
 import type { AudioLoopMetadata } from '../storage/audioLoopStore';
 
+export type SelectedTrackId = TrackId | 'audioLoop';
+
 interface TrackTimelineProps {
   timeSig: TimeSignature;
   bars: number;
@@ -37,7 +39,7 @@ interface TrackTimelineProps {
   mixer: Record<TrackId, TrackMixerState>;
   bassPatch: BassPatchId;
   keysPatch: KeysPatchId;
-  selectedTrack: TrackId;
+  selectedTrack: SelectedTrackId;
   currentBar: number;
   currentStep: number;
   isPlaying: boolean;
@@ -52,7 +54,7 @@ interface TrackTimelineProps {
   activeSectionId?: string;
   songBar?: number;
   onSelectSection?: (sectionId: string) => void;
-  onSelectTrack: (track: TrackId) => void;
+  onSelectTrack: (track: SelectedTrackId) => void;
   onEditChordBar?: (barIndex: number) => void;
   onChangeTrackMixer: (track: TrackId, patch: Partial<TrackMixerState>) => void;
   onChangeBassPatch?: (patch: BassPatchId) => void;
@@ -362,6 +364,7 @@ export function TrackTimeline({
                 style={{
                   borderLeftWidth: 3,
                   borderLeftColor: isSelected ? meta.accent : 'transparent',
+                  boxShadow: isSelected ? `inset 3px 0 18px ${meta.accent}24` : undefined,
                 }}
                 className={`flex min-h-[104px] flex-col justify-between gap-1 border-b border-white/[0.08] px-2 py-2 transition ${
                   isSelected ? 'bg-[#1D2027]' : 'bg-[#16181E]'
@@ -450,22 +453,29 @@ export function TrackTimeline({
 
           {/* 4th Track Header: Slim Audio Loop WAV */}
           <div
-            data-testid="track-row-audio"
+            data-testid="track-row-audioLoop"
             style={{
               borderLeftWidth: 3,
-              borderLeftColor: audioLoopMeta ? '#1EA896' : 'transparent',
+              borderLeftColor: selectedTrack === 'audioLoop' || audioLoopMeta ? '#1EA896' : 'transparent',
+              boxShadow: selectedTrack === 'audioLoop' ? 'inset 3px 0 18px rgba(30,168,150,0.28)' : undefined,
             }}
-            className="flex min-h-[104px] flex-col justify-between gap-1 border-t border-white/[0.08] bg-[#16181E] px-2 py-2"
+            className={`flex min-h-[104px] flex-col justify-between gap-1 border-t border-white/[0.08] px-2 py-2 transition ${
+              selectedTrack === 'audioLoop' ? 'bg-[#1D2027]' : 'bg-[#16181E]'
+            }`}
           >
             {/* Row 1: Icon + Name + Sync caption */}
             <div className="flex items-center justify-between gap-1.5">
-              <div className="flex min-w-0 flex-1 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onSelectTrack('audioLoop')}
+                className="flex min-w-0 flex-1 items-center gap-2 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+              >
                 <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/[0.06] bg-[#1EA896]/20 text-[#4ED6C4]">
                   <AudioLines className="h-4 w-4" />
                 </span>
                 <div className="min-w-0 leading-tight">
                   <div className="truncate text-xs font-bold text-[#F8FAFC]">
-                    Audio Loop WAV
+                    Audio Loop
                   </div>
                   <div className="font-lcd truncate text-[10px] text-[#8C93A3]">
                     {audioLoopMeta
@@ -473,7 +483,7 @@ export function TrackTimeline({
                       : 'WAV / MP3 / M4A'}
                   </div>
                 </div>
-              </div>
+              </button>
 
               <button
                 type="button"
