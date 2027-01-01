@@ -422,6 +422,38 @@ export class SoundEngine {
     }
   }
 
+  /**
+   * Synchronously creates/resumes AudioContext and plays a silent 1-sample
+   * buffer on the first user gesture to unlock WebKit / iPad Safari Web Audio.
+   */
+  warmUpAudio(): void {
+    if (typeof window === 'undefined') return;
+    if (!this.ctx) {
+      const AudioCtor =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext })
+          .webkitAudioContext;
+      if (!AudioCtor) {
+        this.setMode('SYNTH');
+        return;
+      }
+      this.ctx = new AudioCtor();
+      this.setupAudioGraph(this.ctx);
+    }
+    if (this.ctx.state === 'suspended') {
+      this.ctx.resume().catch(() => {});
+    }
+    try {
+      const silent = this.ctx.createBuffer(1, 1, this.ctx.sampleRate);
+      const src = this.ctx.createBufferSource();
+      src.buffer = silent;
+      src.connect(this.ctx.destination);
+      src.start(0);
+    } catch {
+      // ignore unlock errors
+    }
+  }
+
   private setupAudioGraph(ctx: AudioContext): void {
     const fxInput = ctx.createGain();
     fxInput.gain.value = 1;
@@ -779,7 +811,10 @@ export class SoundEngine {
     velocity = 96,
     durationMs = 420
   ): Promise<void> {
-    await this.ensureAudioReady();
+    this.warmUpAudio();
+    if (this.ctx && this.ctx.state === 'suspended') {
+      await this.ctx.resume().catch(() => {});
+    }
     if (!this.ctx) return;
 
     const note = Math.max(0, Math.min(127, Math.round(midiNote)));
@@ -802,7 +837,7 @@ export class SoundEngine {
       return;
     }
 
-    const now = this.ctx.currentTime + 0.004;
+    const now = this.ctx.currentTime;
     const normVel = vel / 127;
     if (track === 'drums') {
       const lane: DrumLane =
@@ -817,9 +852,9 @@ export class SoundEngine {
           : 'perc';
       this.triggerDrumSample(lane, now, normVel, note);
     } else if (track === 'bass') {
-      this.triggerBassVoice(note, now, durMs / 1000, normVel);
+      this.triggerBassVoice(note, now, durMs / 1000, normVel, true);
     } else {
-      this.triggerKeysVoice(note, now, durMs / 1000, normVel);
+      this.triggerKeysVoice(note, now, durMs / 1000, normVel, true);
     }
   }
 
@@ -833,7 +868,10 @@ export class SoundEngine {
     durationMs = 680
   ): Promise<void> {
     if (!midiNotes.length) return;
-    await this.ensureAudioReady();
+    this.warmUpAudio();
+    if (this.ctx && this.ctx.state === 'suspended') {
+      await this.ctx.resume().catch(() => {});
+    }
     if (!this.ctx) return;
 
     const vel = Math.max(1, Math.min(127, Math.round(velocity)));
@@ -866,11 +904,11 @@ export class SoundEngine {
       return;
     }
 
-    const now = this.ctx.currentTime + 0.004;
+    const now = this.ctx.currentTime;
     const normVel = (vel / 127) * 0.72;
     midiNotes.forEach((rawNote, idx) => {
       const note = Math.max(0, Math.min(127, Math.round(rawNote)));
-      this.triggerKeysVoice(note, now + idx * 0.014, durMs / 1000, normVel);
+      this.triggerKeysVoice(note, now + idx * 0.012, durMs / 1000, normVel, true);
     });
   }
 
@@ -1338,7 +1376,8 @@ export class SoundEngine {
     midiNote: number,
     whenSec: number,
     durationSec: number,
-    velNorm: number
+    velNorm: number,
+    fastAttack = false
   ): void {
     if (!this.ctx || !this.trackGains.bass) return;
     const freq = midiToFreq(midiNote);
@@ -1367,8 +1406,9 @@ export class SoundEngine {
 
     osc.frequency.setValueAtTime(freq, whenSec);
     const dur = Math.max(0.09, durationSec);
+    const attack = fastAttack ? 0.003 : 0.008;
     gain.gain.setValueAtTime(0.0001, whenSec);
-    gain.gain.linearRampToValueAtTime(velNorm * 0.58, whenSec + 0.008);
+    gain.gain.linearRampToValueAtTime(velNorm * 0.58, whenSec + attack);
     gain.gain.exponentialRampToValueAtTime(0.001, whenSec + dur + 0.08);
 
     osc.connect(filter);
@@ -1382,7 +1422,8 @@ export class SoundEngine {
     midiNote: number,
     whenSec: number,
     durationSec: number,
-    velNorm: number
+    velNorm: number,
+    fastAttack = false
   ): void {
     if (!this.ctx || !this.trackGains.keys) return;
     const freq = midiToFreq(midiNote);
@@ -1440,6 +1481,10 @@ export class SoundEngine {
         release = 0.15;
         peak = velNorm * 0.09;
         break;
+    }
+
+    if (fastAttack) {
+      attack = 0.003;
     }
 
     const dur = Math.max(0.1, durationSec);

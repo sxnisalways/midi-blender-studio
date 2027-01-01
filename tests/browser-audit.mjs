@@ -24,6 +24,21 @@ const BASS_STYLE_IDS = [
   'indie-bounce',
   'walking-link',
   'pick-drive',
+  'ballad-sustain',
+  'whal-sway',
+  'indie-funk',
+  'slow-68-pulse',
+];
+
+const KEYS_STYLE_IDS = [
+  'pad-sustain',
+  'rhythm-chop',
+  'arpeggio',
+  'ballad-2hand',
+  'indie-ep-comp',
+  'dream-sparkle',
+  'acoustic-strum',
+  'chorus-lush',
 ];
 
 function containsBytes(haystack, needle) {
@@ -216,12 +231,36 @@ async function runAudit() {
       for (const bsId of BASS_STYLE_IDS) {
         const box = await page.locator(`[data-testid="bass-style-${bsId}"]`).boundingBox();
         if (!box || box.height < 44) {
-          failures.push(`${vp.name} bass-style-${bsId} height < 44px`);
+          failures.push(`${vp.name} bass-style-${bsId} height < 44px (${box?.height})`);
         }
       }
+      console.log(`[AUDIT][${vp.name}] All 8 Bass Style cards visible & >=44px`);
+
+      const lockKickBtn = page.locator('[data-testid="bass-lock-kick-toggle"]');
+      const lockKickBox = await lockKickBtn.boundingBox();
+      if (!lockKickBox || lockKickBox.height < 44) {
+        failures.push(`${vp.name} bass-lock-kick-toggle height < 44px (${lockKickBox?.height})`);
+      }
+      await lockKickBtn.click();
+      await page.waitForTimeout(60);
+      const lockPressed = await lockKickBtn.getAttribute('aria-pressed');
+      if (lockPressed !== 'true') {
+        failures.push(`${vp.name} bass-lock-kick-toggle did not toggle to true`);
+      }
+      await lockKickBtn.click();
+
+      const bassStep0 = page.locator('[data-testid="bass-step-0"]');
+      const bassStep0Box = await bassStep0.boundingBox();
+      if (!bassStep0Box || bassStep0Box.height < 44) {
+        failures.push(`${vp.name} bass-step-0 height < 44px (${bassStep0Box?.height})`);
+      }
+      await bassStep0.click();
+      await page.waitForTimeout(50);
+      await page.locator('[data-testid="bass-rhythm-reset-btn"]').click();
+      console.log(`[AUDIT][${vp.name}] Bass Lock-to-Kick & Rhythm Strip verified`);
       await checkOverflow(page, vp.name, 'Bass Board', failures);
 
-      // 6. Switch to Keys Board -> Smart Chords + Piano Keys live audition
+      // 6. Switch to Keys Board -> 8 Styles, Rhythm Strip, Smart Chords + Piano Keys live audition
       await page.locator('[data-testid="track-row-keys"] button').first().click();
       await page.waitForTimeout(100);
       const activeTitleKeys = (await page.locator('[data-testid="active-board-title"]').innerText()).trim();
@@ -231,18 +270,46 @@ async function runAudit() {
         failures.push(`${vp.name} Keys Board did not open on track click`);
       }
 
-      // Tap Smart Chord pad
-      await page.locator('[data-testid="smart-chord-pad-sec-0"]').dispatchEvent('pointerdown');
+      for (const ksId of KEYS_STYLE_IDS) {
+        const box = await page.locator(`[data-testid="keys-style-${ksId}"]`).boundingBox();
+        if (!box || box.height < 44) {
+          failures.push(`${vp.name} keys-style-${ksId} height < 44px (${box?.height})`);
+        }
+      }
+      console.log(`[AUDIT][${vp.name}] All 8 Keys Style cards visible & >=44px`);
+
+      const keysStep0 = page.locator('[data-testid="keys-step-0"]');
+      const keysStep0Box = await keysStep0.boundingBox();
+      if (!keysStep0Box || keysStep0Box.height < 44) {
+        failures.push(`${vp.name} keys-step-0 height < 44px (${keysStep0Box?.height})`);
+      }
+      await keysStep0.click();
+      await page.waitForTimeout(50);
+      await page.locator('[data-testid="keys-rhythm-reset-btn"]').click();
+
+      // Tap Smart Chord pad & verify touch-action: none
+      const chordPad0 = page.locator('[data-testid="smart-chord-pad-sec-0"]');
+      const chordPadTouchAction = await chordPad0.evaluate((el) => getComputedStyle(el).touchAction);
+      if (chordPadTouchAction !== 'none') {
+        failures.push(`${vp.name} smart-chord-pad-sec-0 expected touch-action: none, got '${chordPadTouchAction}'`);
+      }
+      await chordPad0.dispatchEvent('pointerdown');
       await page.waitForTimeout(80);
 
-      // Switch to Piano Keys mode & press C4 (MIDI 60)
+      // Switch to Piano Keys mode & press C4 (MIDI 60) + verify touch-action: none
       await page.locator('[data-testid="keys-mode-piano"]').click();
       await page.waitForTimeout(100);
       const pianoVisible = await page.locator('[data-testid="piano-keyboard"]').isVisible();
       console.log(`[AUDIT][${vp.name}] Piano Keys mode visible=${pianoVisible}`);
       if (!pianoVisible) failures.push(`${vp.name} Piano Keys keyboard not visible`);
-      await page.locator('[data-testid="piano-key-60"]').dispatchEvent('pointerdown');
+      const pianoKey60 = page.locator('[data-testid="piano-key-60"]');
+      const keyTouchAction = await pianoKey60.evaluate((el) => getComputedStyle(el).touchAction);
+      if (keyTouchAction !== 'none') {
+        failures.push(`${vp.name} piano-key-60 expected touch-action: none, got '${keyTouchAction}'`);
+      }
+      await pianoKey60.dispatchEvent('pointerdown');
       await page.waitForTimeout(80);
+      console.log(`[AUDIT][${vp.name}] Smart Chord pad & Piano Key touch-action: none verified`);
       await checkOverflow(page, vp.name, 'Keys Board Piano', failures);
 
       // 7. Switch to Audio Loop board

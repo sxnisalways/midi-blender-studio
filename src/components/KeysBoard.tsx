@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { BookmarkPlus, Minus, Piano, Plus, Sparkles } from 'lucide-react';
+import { BookmarkPlus, Minus, Piano, Plus, RotateCcw, Sparkles } from 'lucide-react';
 import {
   KEYS_PATCHES,
   KEYS_STYLE_PROFILES,
@@ -16,8 +16,15 @@ interface KeysBoardProps {
   chords: string[];
   keysStyle: KeysStyleId;
   keysPatch: KeysPatchId;
+  stepsPerBar: 12 | 16;
+  activeStepMask: number[];
+  hasCustomMask: boolean;
+  currentStep?: number;
+  isPlaying?: boolean;
   onSelectKeysStyle: (style: KeysStyleId) => void;
   onChangeKeysPatch: (patch: KeysPatchId) => void;
+  onToggleRhythmStep: (stepIndex: number) => void;
+  onResetRhythmMask: () => void;
   onTriggerNote: (midiNote: number, velocity?: number, durationMs?: number) => void;
   onTriggerChord: (midiNotes: number[], velocity?: number, durationMs?: number) => void;
   onSaveStem: () => void;
@@ -40,8 +47,15 @@ export function KeysBoard({
   chords,
   keysStyle,
   keysPatch,
+  stepsPerBar,
+  activeStepMask,
+  hasCustomMask,
+  currentStep = 0,
+  isPlaying = false,
   onSelectKeysStyle,
   onChangeKeysPatch,
+  onToggleRhythmStep,
+  onResetRhythmMask,
   onTriggerNote,
   onTriggerChord,
   onSaveStem,
@@ -209,8 +223,12 @@ export function KeysBoard({
                   key={id}
                   type="button"
                   data-testid={`smart-chord-pad-sec-${idx}`}
-                  onPointerDown={() => handlePressChord(id, pad.parsed.voicingMidi)}
-                  className={`flex min-h-[60px] flex-col items-center justify-center rounded-xl border px-2 text-center transition active:scale-95 ${
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    handlePressChord(id, pad.parsed.voicingMidi);
+                  }}
+                  style={{ touchAction: 'none', userSelect: 'none', WebkitUserSelect: 'none' }}
+                  className={`touch-none select-none flex min-h-[60px] flex-col items-center justify-center rounded-xl border px-2 text-center transition active:scale-95 ${
                     isHit
                       ? 'border-[#F8FAFC] bg-[#9D6FE8] text-[#0E0F12] shadow-[0_0_18px_rgba(157,111,232,0.55)]'
                       : 'border-[#9D6FE8]/60 bg-[#9D6FE8]/18 text-[#F8FAFC] hover:bg-[#9D6FE8]/28'
@@ -232,8 +250,12 @@ export function KeysBoard({
                   key={id}
                   type="button"
                   data-testid={`smart-chord-pad-${pad.symbol}`}
-                  onPointerDown={() => handlePressChord(id, pad.parsed.voicingMidi)}
-                  className={`flex min-h-[60px] flex-col items-center justify-center rounded-xl border px-2 text-center transition active:scale-95 ${
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    handlePressChord(id, pad.parsed.voicingMidi);
+                  }}
+                  style={{ touchAction: 'none', userSelect: 'none', WebkitUserSelect: 'none' }}
+                  className={`touch-none select-none flex min-h-[60px] flex-col items-center justify-center rounded-xl border px-2 text-center transition active:scale-95 ${
                     isHit
                       ? 'border-[#F8FAFC] bg-[#9D6FE8]/85 text-[#0E0F12]'
                       : 'border-white/[0.1] bg-[#14161B] text-[#E4E4E7] hover:border-[#9D6FE8]/50 hover:bg-[#191B21]'
@@ -248,8 +270,8 @@ export function KeysBoard({
             })}
           </div>
 
-          {/* 3 Playing Style Cards */}
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          {/* 8 Selectable Thai Indie Keys Style Cards */}
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             {KEYS_STYLE_PROFILES.map((style) => {
               const active = keysStyle === style.id;
               return (
@@ -265,11 +287,72 @@ export function KeysBoard({
                       : 'border-white/[0.08] bg-[#14161B] text-[#D4D8E1] hover:border-white/20 hover:bg-[#191B21]'
                   }`}
                 >
-                  <span className="text-xs font-bold">{style.label}</span>
-                  <span className="text-[10px] text-[#9BA1AE]">{style.subtitle}</span>
+                  <span className="text-xs font-bold leading-tight">{style.label}</span>
+                  <span className="mt-0.5 text-[10px] leading-tight text-[#9BA1AE]">
+                    {style.subtitle}
+                  </span>
                 </button>
               );
             })}
+          </div>
+
+          {/* 1-Row Keys Rhythm Strip */}
+          <div className="flex flex-col gap-1.5 rounded-xl border border-white/[0.08] bg-[#111214] p-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-[#9BA1AE]">
+                  Keys Rhythm Strip ({stepsPerBar} steps)
+                </span>
+                {hasCustomMask && (
+                  <span className="font-lcd rounded bg-[#9D6FE8]/20 px-1.5 py-0.5 text-[9px] font-bold text-[#C9ACF7]">
+                    CUSTOM
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                data-testid="keys-rhythm-reset-btn"
+                disabled={!hasCustomMask}
+                onClick={onResetRhythmMask}
+                className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-white/[0.1] bg-[#191B21] px-2.5 text-[10px] font-semibold text-[#D4D8E1] transition hover:border-[#9D6FE8]/50 hover:text-white disabled:opacity-40"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>Reset</span>
+              </button>
+            </div>
+            <div className="overflow-x-auto pb-0.5">
+              <div
+                className="grid gap-1"
+                style={{
+                  gridTemplateColumns: `repeat(${stepsPerBar}, minmax(34px, 1fr))`,
+                }}
+              >
+                {Array.from({ length: stepsPerBar }, (_, idx) => {
+                  const active = (activeStepMask[idx] ?? 0) > 0;
+                  const isBeat = stepsPerBar === 12 ? idx % 2 === 0 : idx % 4 === 0;
+                  const isPlayhead = isPlaying && currentStep === idx;
+                  return (
+                    <button
+                      key={idx}
+                      type="button"
+                      data-testid={`keys-step-${idx}`}
+                      aria-label={`Keys step ${idx + 1}`}
+                      aria-pressed={active}
+                      onClick={() => onToggleRhythmStep(idx)}
+                      className={`font-lcd flex min-h-[44px] flex-col items-center justify-center rounded-lg border text-[10px] font-bold transition active:scale-95 ${
+                        active
+                          ? 'border-[#9D6FE8] bg-[#9D6FE8]/30 text-[#F8FAFC] shadow-[0_0_8px_rgba(157,111,232,0.25)]'
+                          : isBeat
+                          ? 'border-white/[0.14] bg-[#1B1E26] text-[#8C93A3] hover:border-[#9D6FE8]/40'
+                          : 'border-white/[0.06] bg-[#14161B] text-[#646B7A] hover:border-white/20'
+                      } ${isPlayhead ? 'ring-2 ring-[#22C55E]' : ''}`}
+                    >
+                      <span>{idx + 1}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </div>
         </div>
       ) : (
@@ -309,7 +392,8 @@ export function KeysBoard({
           {/* Responsive 2-Octave Playable Piano */}
           <div
             data-testid="piano-keyboard"
-            className="relative h-[132px] w-full select-none overflow-hidden rounded-xl border border-white/[0.12] bg-[#0B0C0F]"
+            style={{ touchAction: 'none', userSelect: 'none', WebkitUserSelect: 'none' }}
+            className="touch-none relative h-[132px] w-full select-none overflow-hidden rounded-xl border border-white/[0.12] bg-[#0B0C0F]"
           >
             {/* White Keys */}
             <div className="flex h-full w-full">
@@ -321,11 +405,12 @@ export function KeysBoard({
                     type="button"
                     data-testid={`piano-key-${wk.midi}`}
                     aria-label={`Piano key ${wk.label}`}
+                    style={{ touchAction: 'none', userSelect: 'none', WebkitUserSelect: 'none' }}
                     onPointerDown={(e) => {
                       e.preventDefault();
                       handlePressPianoKey(wk.midi);
                     }}
-                    className={`relative flex h-full flex-1 flex-col items-center justify-end border-r border-black/35 pb-2 transition last:border-r-0 ${
+                    className={`touch-none select-none relative flex h-full flex-1 flex-col items-center justify-end border-r border-black/35 pb-2 transition last:border-r-0 ${
                       isActive
                         ? 'bg-[#D8C5FA] text-[#0E0F12]'
                         : 'bg-[#F4F5F7] text-[#525866] hover:bg-white'
@@ -351,13 +436,16 @@ export function KeysBoard({
                   style={{
                     left: `${bk.leftPct}%`,
                     width: `${(100 / whiteKeys.length) * 0.62}%`,
+                    touchAction: 'none',
+                    userSelect: 'none',
+                    WebkitUserSelect: 'none',
                   }}
                   onPointerDown={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
                     handlePressPianoKey(bk.midi);
                   }}
-                  className={`absolute top-0 z-10 h-[58%] -translate-x-1/2 rounded-b-lg border border-black/80 shadow-md transition ${
+                  className={`touch-none select-none absolute top-0 z-10 h-[58%] -translate-x-1/2 rounded-b-lg border border-black/80 shadow-md transition ${
                     isActive
                       ? 'bg-[#9D6FE8] shadow-[0_0_12px_rgba(157,111,232,0.8)]'
                       : 'bg-[#191B21] hover:bg-[#2A2D36]'

@@ -56,6 +56,9 @@ export interface SequenceConfig {
   keysPatch: KeysPatchId;
   bassStyle?: BassStyleId;
   keysStyle?: KeysStyleId;
+  bassLockToKick?: boolean;
+  bassRhythmMask?: number[];
+  keysRhythmMask?: number[];
   mutedDrumLanes?: Partial<Record<DrumLane, boolean>>;
   seed?: number;
   ppqn?: number;
@@ -425,8 +428,66 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
 
     // BASS (MIDI Channel 1 -> index 0)
     if (isTrackAudible('bass', config.mixer)) {
+      const hasBassMask =
+        Array.isArray(config.bassRhythmMask) && config.bassRhythmMask.length === stepsPerBar;
+      const kickVelocities = config.drums.kick ?? [];
+      const activeKickSteps: number[] = [];
+      for (let s = 0; s < stepsPerBar; s++) {
+        if ((kickVelocities[s] ?? 0) > 0) activeKickSteps.push(s);
+      }
+      const fallbackKickSteps = activeKickSteps.length > 0 ? activeKickSteps : [0];
+      const kickSet = new Set(fallbackKickSteps);
+
+      // Build effective bass steps for this bar respecting kick-lock and rhythm mask
+      const barBassSteps: (BassStep | null)[] = Array.from({ length: stepsPerBar }, (_, step) => {
+        if (hasBassMask && (config.bassRhythmMask![step] ?? 0) <= 0) {
+          return null;
+        }
+        const styleStep = effectiveBassSteps[step];
+        if (config.bassLockToKick && !hasBassMask) {
+          if (!kickSet.has(step)) return null;
+          const kickVel = kickVelocities[step] ?? 96;
+          const nextKick = fallbackKickSteps.find((ks) => ks > step);
+          const gateSteps = nextKick !== undefined
+            ? Math.max(1, Math.min(4, nextKick - step))
+            : Math.max(1, Math.min(4, stepsPerBar - step));
+          const degree =
+            styleStep && styleStep.degree !== null
+              ? styleStep.degree
+              : step === 0
+              ? 1
+              : step === Math.floor(stepsPerBar / 2)
+              ? 1
+              : step % 3 === 0
+              ? 5
+              : 3;
+          return {
+            degree,
+            octaveOffset: styleStep?.octaveOffset ?? 0,
+            velocity: Math.round(clamp(kickVel * 0.96, 62, 118)),
+            gateSteps,
+          };
+        }
+        if (hasBassMask && (config.bassRhythmMask![step] ?? 0) > 0) {
+          if (styleStep && styleStep.degree !== null && styleStep.velocity > 0) {
+            return styleStep;
+          }
+          const synthDegree =
+            step === 0 ? 1 : step === Math.floor(stepsPerBar / 2) ? 1 : step % 4 === 2 ? 8 : 5;
+          return {
+            degree: synthDegree,
+            octaveOffset: 0,
+            velocity: step === 0 ? 102 : 84,
+            gateSteps: 2,
+          };
+        }
+        return styleStep && styleStep.degree !== null && styleStep.velocity > 0
+          ? styleStep
+          : null;
+      });
+
       for (let step = 0; step < stepsPerBar; step++) {
-        const bassStep = effectiveBassSteps[step];
+        const bassStep = barBassSteps[step];
         if (!bassStep || bassStep.degree === null || bassStep.velocity <= 0) continue;
 
         const midiNote = resolveBassMidi(bassStep, chord);
@@ -478,12 +539,14 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
       if (config.humanize >= 35) {
         const lastStep = stepsPerBar - 1;
         const nextChord = parsedChords[(bar + 1) % config.bars];
+        const maskedOutLastStep =
+          hasBassMask && (config.bassRhythmMask![lastStep] ?? 0) <= 0;
         const lastStepOccupied =
-          Boolean(effectiveBassSteps[lastStep]) &&
-          effectiveBassSteps[lastStep].degree !== null &&
-          effectiveBassSteps[lastStep].velocity > 0;
+          Boolean(barBassSteps[lastStep]) &&
+          barBassSteps[lastStep]!.degree !== null &&
+          barBassSteps[lastStep]!.velocity > 0;
 
-        if (!lastStepOccupied && nextChord.bassMidi !== chord.bassMidi) {
+        if (!maskedOutLastStep && !lastStepOccupied && nextChord.bassMidi !== chord.bassMidi) {
           const approachMidi = Math.round(
             clamp(
               nextChord.bassMidi > chord.bassMidi
@@ -542,15 +605,53 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
 
     // KEYS / GUITAR (MIDI Channel 2 -> index 1)
     if (isTrackAudible('keys', config.mixer)) {
+      const hasKeysMask =
+        Array.isArray(config.keysRhythmMask) && config.keysRhythmMask.length === stepsPerBar;
+      const isTwoHandStyle =
+        config.keysStyle === 'ballad-2hand' ||
+        config.keysStyle === 'indie-ep-comp' ||
+        config.keysStyle === 'dream-sparkle' ||
+        config.keysStyle === 'acoustic-strum' ||
+        config.keysStyle === 'chorus-lush';
+
+      const barSynthSteps: (SynthStep | null)[] = Array.from({ length: stepsPerBar }, (_, step) => {
+        if (hasKeysMask && (config.keysRhythmMask![step] ?? 0) <= 0) {
+          return null;
+        }
+        const styleStep = effectiveSynthSteps[step];
+        if (hasKeysMask && (config.keysRhythmMask![step] ?? 0) > 0) {
+          if (styleStep && styleStep.trigger && styleStep.velocity > 0) {
+            return styleStep;
+          }
+          return {
+            trigger: true,
+            velocity: step === 0 ? 90 : 74,
+            gateSteps: 3,
+            voiceMode: effectiveSynthSteps.find((s) => s.trigger)?.voiceMode ?? 'chord',
+            hand: isTwoHandStyle ? (step === 0 ? 'both' : 'right') : undefined,
+          };
+        }
+        return styleStep && styleStep.trigger && styleStep.velocity > 0 ? styleStep : null;
+      });
+
       const triggeredSteps: number[] = [];
       for (let s = 0; s < stepsPerBar; s++) {
-        const st = effectiveSynthSteps[s];
-        if (st && st.trigger && st.velocity > 0) triggeredSteps.push(s);
+        if (barSynthSteps[s]) triggeredSteps.push(s);
       }
 
+      const fullChordNotes = voiceLedChords[bar];
+      const lowestUpper = fullChordNotes[0] ?? 60;
+      const lhRoot = Math.max(36, Math.min(59, lowestUpper - 12));
+      const lhFifth = Math.max(36, Math.min(64, lhRoot + 7));
+      const rhNotes =
+        config.keysStyle === 'dream-sparkle'
+          ? fullChordNotes.map((n) => Math.min(88, n + 12))
+          : fullChordNotes;
+      const arpWaveOrder = [0, 2, 1, 3, 2, 1];
       let arpCounter = 0;
+
       for (let step = 0; step < stepsPerBar; step++) {
-        const synthStep = effectiveSynthSteps[step];
+        const synthStep = barSynthSteps[step];
         if (!synthStep || !synthStep.trigger || synthStep.velocity <= 0) continue;
 
         const strumDirection: StrumDirection =
@@ -561,11 +662,40 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
         const swingMs = getSwingOffsetMs(step, config.timeSig, config.swing, effectiveBpm);
         const swingTicks = msToTicks(swingMs, effectiveBpm, ppqn);
         const gate = Math.max(1, synthStep.gateSteps ?? 4);
-        const fullChordNotes = voiceLedChords[bar];
-        const notesToPlay =
-          synthStep.voiceMode === 'arp' && fullChordNotes.length > 0
-            ? [fullChordNotes[arpCounter++ % fullChordNotes.length]]
-            : fullChordNotes;
+
+        const hand = synthStep.hand;
+        let noteEntries: { midiNote: number; velScale: number }[] = [];
+
+        if (hand === 'left') {
+          noteEntries = [
+            { midiNote: lhRoot, velScale: 1.0 },
+            { midiNote: lhFifth, velScale: 0.84 },
+          ];
+        } else if (hand === 'open') {
+          noteEntries = [
+            { midiNote: lhRoot, velScale: 1.02 },
+            { midiNote: lhFifth, velScale: 0.88 },
+            ...rhNotes.map((n, i) => ({
+              midiNote: n,
+              velScale: 0.92 + (i === rhNotes.length - 1 ? 0.08 : 0),
+            })),
+          ];
+        } else if (hand === 'both') {
+          noteEntries = [
+            { midiNote: lhRoot, velScale: 0.98 },
+            ...rhNotes.map((n) => ({ midiNote: n, velScale: 0.88 })),
+          ];
+        } else if (synthStep.voiceMode === 'arp' && rhNotes.length > 0) {
+          const waveIdx = arpWaveOrder[arpCounter++ % arpWaveOrder.length] % rhNotes.length;
+          noteEntries = [{ midiNote: rhNotes[waveIdx], velScale: 0.94 }];
+        } else if (hand === 'right') {
+          noteEntries = rhNotes.map((n, i) => ({
+            midiNote: n,
+            velScale: 0.82 + (i === rhNotes.length - 1 ? 0.1 : 0),
+          }));
+        } else {
+          noteEntries = fullChordNotes.map((n) => ({ midiNote: n, velScale: 1.0 }));
+        }
 
         // Determine next chord/trigger boundary for natural release gap (30–60 ms)
         const nextTriggerStep = triggeredSteps.find((s) => s > step);
@@ -576,7 +706,8 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
         const releaseGapMs = 30 + 30 * h;
         const releaseGapTicks = h > 0 ? msToTicks(releaseGapMs, effectiveBpm, ppqn) : 0;
 
-        notesToPlay.forEach((midiNote, idx) => {
+        noteEntries.forEach(({ midiNote, velScale }, idx) => {
+          const scaledBaseVel = Math.round(clamp(synthStep.velocity * velScale, 28, 127));
           const hum = humanizeNote({
             humanizePct: config.humanize,
             timeSig: config.timeSig,
@@ -585,9 +716,9 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
             barIndex: bar,
             stepIndex: step,
             role: 'keys',
-            baseVelocity: synthStep.velocity,
+            baseVelocity: scaledBaseVel,
             chordToneIndex: idx,
-            chordSize: notesToPlay.length,
+            chordSize: noteEntries.length,
             keysPatch: config.keysPatch,
             seed,
             microTimingBiasMs: config.microTimingMs?.keys,

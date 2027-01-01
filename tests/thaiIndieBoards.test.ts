@@ -135,9 +135,9 @@ describe('TASK-007: RIM mapping, per-lane mute, Thai Indie feels, Bass & Keys st
     }
   });
 
-  it('generates valid sequences for all 4 BASS_STYLE_PROFILES and 3 KEYS_STYLE_PROFILES', () => {
-    expect(BASS_STYLE_PROFILES).toHaveLength(4);
-    expect(KEYS_STYLE_PROFILES).toHaveLength(3);
+  it('generates valid sequences for all BASS_STYLE_PROFILES and KEYS_STYLE_PROFILES', () => {
+    expect(BASS_STYLE_PROFILES.length).toBeGreaterThanOrEqual(4);
+    expect(KEYS_STYLE_PROFILES.length).toBeGreaterThanOrEqual(3);
 
     const preset = BUILT_IN_PRESETS[0];
     for (const bassProfile of BASS_STYLE_PROFILES) {

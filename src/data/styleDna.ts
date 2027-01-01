@@ -44,6 +44,7 @@ export interface SynthStep {
   velocity: number;
   gateSteps?: number;
   voiceMode?: 'chord' | 'arp';
+  hand?: 'left' | 'right' | 'both' | 'open';
 }
 
 export interface MicroTimingProfile {
@@ -453,13 +454,15 @@ function makeBass(
 function makeSynth(
   triggers: number[],
   gate = 3,
-  voiceMode: 'chord' | 'arp' = 'chord'
+  voiceMode: 'chord' | 'arp' = 'chord',
+  hands?: ('left' | 'right' | 'both' | 'open' | undefined)[]
 ): SynthStep[] {
-  return triggers.map((velocity) => ({
+  return triggers.map((velocity, i) => ({
     trigger: velocity > 0,
     velocity,
     gateSteps: velocity > 0 ? gate : 0,
     voiceMode,
+    ...(hands?.[i] ? { hand: hands[i] } : {}),
   }));
 }
 
@@ -994,7 +997,15 @@ export function importStyleDnaJson(raw: string): ImportStyleDnaResult {
   return { ok: true, pack };
 }
 
-export type BassStyleId = 'root-steady' | 'indie-bounce' | 'walking-link' | 'pick-drive';
+export type BassStyleId =
+  | 'root-steady'
+  | 'indie-bounce'
+  | 'walking-link'
+  | 'pick-drive'
+  | 'ballad-sustain'
+  | 'whal-sway'
+  | 'indie-funk'
+  | 'slow-68-pulse';
 
 export interface BassStyleProfile {
   id: BassStyleId;
@@ -1072,9 +1083,83 @@ export const BASS_STYLE_PROFILES: BassStyleProfile[] = [
       2
     ),
   },
+  {
+    id: 'ballad-sustain',
+    label: 'Ballad Sustain',
+    subtitle: 'Soft hold + bar-end link',
+    defaultPatch: 'finger-bass',
+    steps68: makeBass(
+      [1, null, null, null, null, null, null, null, null, 5, null, null],
+      [94, 0, 0, 0, 0, 0, 0, 0, 0, 68, 0, 0],
+      8
+    ),
+    steps44: makeBass(
+      [1, null, null, null, null, null, null, null, null, null, null, null, 5, null, null, null],
+      [96, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 70, 0, 0, 0],
+      11
+    ),
+  },
+  {
+    id: 'whal-sway',
+    label: 'Whal Sway',
+    subtitle: 'Laid-back dotted pocket',
+    defaultPatch: 'finger-bass',
+    steps68: makeBass(
+      [1, null, null, null, 5, null, 1, null, null, null, 3, null],
+      [100, 0, 0, 0, 76, 0, 92, 0, 0, 0, 72, 0],
+      3
+    ),
+    steps44: makeBass(
+      [1, null, null, null, null, null, 5, null, 1, null, null, null, null, null, 3, null],
+      [102, 0, 0, 0, 0, 0, 78, 0, 94, 0, 0, 0, 0, 0, 74, 0],
+      4
+    ),
+  },
+  {
+    id: 'indie-funk',
+    label: 'Indie Funk',
+    subtitle: 'Syncopated 5th + octave',
+    defaultPatch: 'indie-pick',
+    steps68: makeBass(
+      [1, null, 8, null, 5, null, 1, null, 8, 5, null, 7],
+      [108, 0, 86, 0, 92, 0, 102, 0, 88, 78, 0, 80],
+      1,
+      [0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0]
+    ),
+    steps44: makeBass(
+      [1, null, 8, null, 5, null, 1, null, 1, null, 8, null, 5, 3, 5, null],
+      [110, 0, 88, 0, 94, 0, 82, 0, 104, 0, 90, 0, 92, 76, 84, 0],
+      1,
+      [0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0]
+    ),
+  },
+  {
+    id: 'slow-68-pulse',
+    label: 'Slow 6/8 Pulse',
+    subtitle: 'Emotional 1-4-6 swell',
+    defaultPatch: 'upright-bass',
+    steps68: makeBass(
+      [1, null, null, 4, null, 6, 1, null, null, 5, null, null],
+      [98, 0, 0, 76, 0, 82, 92, 0, 0, 78, 0, 0],
+      3
+    ),
+    steps44: makeBass(
+      [1, null, null, null, 4, null, null, null, 6, null, null, null, 5, null, null, null],
+      [98, 0, 0, 0, 78, 0, 0, 0, 86, 0, 0, 0, 80, 0, 0, 0],
+      4
+    ),
+  },
 ];
 
-export type KeysStyleId = 'pad-sustain' | 'rhythm-chop' | 'arpeggio';
+export type KeysStyleId =
+  | 'pad-sustain'
+  | 'rhythm-chop'
+  | 'arpeggio'
+  | 'ballad-2hand'
+  | 'indie-ep-comp'
+  | 'dream-sparkle'
+  | 'acoustic-strum'
+  | 'chorus-lush';
 
 export interface KeysStyleProfile {
   id: KeysStyleId;
@@ -1102,9 +1187,94 @@ export const KEYS_STYLE_PROFILES: KeysStyleProfile[] = [
   {
     id: 'arpeggio',
     label: 'Arpeggio',
-    subtitle: 'Flowing broken voicings',
-    steps68: makeSynth([86, 0, 70, 0, 78, 0, 84, 0, 72, 0, 80, 0], 2, 'arp'),
-    steps44: makeSynth([88, 0, 72, 0, 80, 0, 74, 0, 86, 0, 72, 0, 82, 0, 76, 0], 2, 'arp'),
+    subtitle: 'Undulating wave + rests',
+    steps68: makeSynth([86, 0, 72, 0, 0, 66, 82, 0, 74, 0, 78, 0], 2, 'arp'),
+    steps44: makeSynth([88, 0, 70, 0, 78, 0, 0, 64, 84, 0, 72, 0, 80, 0, 0, 66], 2, 'arp'),
+  },
+  {
+    id: 'ballad-2hand',
+    label: 'Ballad 2-Hand',
+    subtitle: 'LH anchor + RH beats 2 & 4',
+    steps68: makeSynth(
+      [90, 0, 0, 66, 0, 0, 80, 0, 0, 68, 0, 0],
+      5,
+      'chord',
+      ['left', undefined, undefined, 'right', undefined, undefined, 'both', undefined, undefined, 'right', undefined, undefined]
+    ),
+    steps44: makeSynth(
+      [92, 0, 0, 0, 68, 0, 0, 0, 82, 0, 0, 0, 70, 0, 0, 0],
+      6,
+      'chord',
+      ['left', undefined, undefined, undefined, 'right', undefined, undefined, undefined, 'both', undefined, undefined, undefined, 'right', undefined, undefined, undefined]
+    ),
+  },
+  {
+    id: 'indie-ep-comp',
+    label: 'Indie EP Comp',
+    subtitle: 'Syncopated Rhodes + rests',
+    steps68: makeSynth(
+      [90, 0, 0, 0, 70, 0, 0, 0, 82, 0, 64, 0],
+      3,
+      'chord',
+      ['both', undefined, undefined, undefined, 'right', undefined, undefined, undefined, 'right', undefined, 'right', undefined]
+    ),
+    steps44: makeSynth(
+      [92, 0, 0, 68, 0, 0, 76, 0, 0, 0, 80, 0, 0, 0, 66, 0],
+      3,
+      'chord',
+      ['both', undefined, undefined, 'right', undefined, undefined, 'right', undefined, undefined, undefined, 'right', undefined, undefined, undefined, 'right', undefined]
+    ),
+  },
+  {
+    id: 'dream-sparkle',
+    label: 'Dream Sparkle',
+    subtitle: 'Airy high arp + low pad',
+    steps68: makeSynth(
+      [84, 0, 68, 0, 74, 0, 80, 0, 0, 66, 72, 0],
+      3,
+      'arp',
+      ['left', undefined, 'right', undefined, 'right', undefined, 'right', undefined, undefined, 'right', 'right', undefined]
+    ),
+    steps44: makeSynth(
+      [84, 0, 68, 0, 74, 0, 0, 66, 80, 0, 70, 0, 76, 0, 0, 64],
+      3,
+      'arp',
+      ['left', undefined, 'right', undefined, 'right', undefined, undefined, 'right', 'left', undefined, 'right', undefined, 'right', undefined, undefined, 'right']
+    ),
+  },
+  {
+    id: 'acoustic-strum',
+    label: 'Acoustic Strum',
+    subtitle: 'Down-up-rest-up feel',
+    steps68: makeSynth(
+      [92, 0, 62, 0, 78, 0, 0, 68, 84, 0, 64, 0],
+      2,
+      'chord',
+      ['both', undefined, 'right', undefined, 'right', undefined, undefined, 'right', 'both', undefined, 'right', undefined]
+    ),
+    steps44: makeSynth(
+      [94, 0, 64, 0, 0, 0, 76, 0, 88, 0, 62, 0, 0, 0, 78, 0],
+      2,
+      'chord',
+      ['both', undefined, 'right', undefined, undefined, undefined, 'right', undefined, 'both', undefined, 'right', undefined, undefined, undefined, 'right', undefined]
+    ),
+  },
+  {
+    id: 'chorus-lush',
+    label: 'Chorus Lush',
+    subtitle: 'Wide 2-hand open swell',
+    steps68: makeSynth(
+      [98, 0, 0, 74, 0, 0, 92, 0, 0, 78, 0, 0],
+      6,
+      'chord',
+      ['open', undefined, undefined, 'right', undefined, undefined, 'open', undefined, undefined, 'right', undefined, undefined]
+    ),
+    steps44: makeSynth(
+      [100, 0, 0, 0, 74, 0, 0, 0, 94, 0, 0, 0, 78, 0, 68, 0],
+      7,
+      'chord',
+      ['open', undefined, undefined, undefined, 'right', undefined, undefined, undefined, 'open', undefined, undefined, undefined, 'right', undefined, 'right', undefined]
+    ),
   },
 ];
 
