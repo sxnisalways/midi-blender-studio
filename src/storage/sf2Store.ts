@@ -54,12 +54,15 @@ function slotKey(slot: Sf2Slot): string {
   return slot === 'master' ? ACTIVE_KEY : `slot-${slot}`;
 }
 
+export type Sf2TrackSlot = 'drums' | 'bass' | 'keys';
+
 export interface Sf2Metadata {
   slot?: Sf2Slot;
   name: string;
   size: number;
   updatedAt: number;
   selectedPreset?: Sf2PresetSelection;
+  masterTrackPresets?: Partial<Record<Sf2TrackSlot, Sf2PresetSelection | null>>;
 }
 
 export interface Sf2Record extends Sf2Metadata {
@@ -125,6 +128,19 @@ export async function saveSf2(
   });
 }
 
+function buildMetadata(record: Sf2Record, fallbackSlot: Sf2Slot): Sf2Metadata {
+  return {
+    slot: record.slot ?? fallbackSlot,
+    name: record.name,
+    size: record.size,
+    updatedAt: record.updatedAt,
+    ...(record.selectedPreset ? { selectedPreset: record.selectedPreset } : {}),
+    ...(record.masterTrackPresets && Object.keys(record.masterTrackPresets).length > 0
+      ? { masterTrackPresets: { ...record.masterTrackPresets } }
+      : {}),
+  };
+}
+
 export async function updateSf2SelectedPreset(
   slot: Sf2Slot,
   selectedPreset: Sf2PresetSelection | undefined
@@ -153,17 +169,57 @@ export async function updateSf2SelectedPreset(
     store.put(updated);
     tx.oncomplete = () => {
       db.close();
-      resolve({
-        slot: updated.slot ?? slot,
-        name: updated.name,
-        size: updated.size,
-        updatedAt: updated.updatedAt,
-        ...(updated.selectedPreset ? { selectedPreset: updated.selectedPreset } : {}),
-      });
+      resolve(buildMetadata(updated, slot));
     };
     tx.onerror = () => {
       db.close();
       reject(tx.error ?? new Error('Failed to update SoundFont preset selection.'));
+    };
+  });
+}
+
+export async function updateMasterTrackPreset(
+  track: Sf2TrackSlot,
+  selectedPreset: Sf2PresetSelection | null
+): Promise<Sf2Metadata | null> {
+  const existing = await loadSf2('master');
+  if (!existing) return null;
+
+  const nextMasterTrackPresets: Partial<Record<Sf2TrackSlot, Sf2PresetSelection | null>> = {
+    ...(existing.masterTrackPresets ?? {}),
+  };
+  if (selectedPreset) {
+    nextMasterTrackPresets[track] = {
+      bank: selectedPreset.bank,
+      program: selectedPreset.program,
+      ...(selectedPreset.name !== undefined ? { name: selectedPreset.name } : {}),
+    };
+  } else {
+    delete nextMasterTrackPresets[track];
+  }
+
+  const db = await openDatabase();
+  const updated: Sf2Record = {
+    ...existing,
+    updatedAt: Date.now(),
+  };
+  if (Object.keys(nextMasterTrackPresets).length > 0) {
+    updated.masterTrackPresets = nextMasterTrackPresets;
+  } else {
+    delete updated.masterTrackPresets;
+  }
+
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const store = tx.objectStore(STORE_NAME);
+    store.put(updated);
+    tx.oncomplete = () => {
+      db.close();
+      resolve(buildMetadata(updated, 'master'));
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error ?? new Error('Failed to update Master track preset selection.'));
     };
   });
 }
@@ -191,13 +247,7 @@ export async function getSf2Metadata(
 ): Promise<Sf2Metadata | null> {
   const record = await loadSf2(slot);
   if (!record) return null;
-  return {
-    slot: record.slot ?? slot,
-    name: record.name,
-    size: record.size,
-    updatedAt: record.updatedAt,
-    ...(record.selectedPreset ? { selectedPreset: record.selectedPreset } : {}),
-  };
+  return buildMetadata(record, slot);
 }
 
 export async function getAllSf2Metadata(): Promise<Record<Sf2Slot, Sf2Metadata | null>> {

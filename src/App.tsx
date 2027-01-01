@@ -68,7 +68,10 @@ import {
   SF2_RAM_WARNING_BYTES,
   SF2_SLOTS,
   Sf2Metadata,
+  Sf2PresetSelection,
   Sf2Slot,
+  Sf2TrackSlot,
+  updateMasterTrackPreset,
   updateSf2SelectedPreset,
   validateSf2FileName,
 } from './storage/sf2Store';
@@ -223,6 +226,9 @@ export function App() {
     bass: [],
     keys: [],
   });
+  const [masterTrackPresets, setMasterTrackPresets] = useState<
+    Partial<Record<Sf2TrackSlot, Sf2PresetSelection | null>>
+  >({});
   const [sf2UploadError, setSf2UploadError] = useState<string | null>(null);
   const [sf2LoadingSlot, setSf2LoadingSlot] = useState<Sf2Slot | null>(null);
   const [sf2StatusBySlot, setSf2StatusBySlot] = useState<Partial<Record<Sf2Slot, string>>>({});
@@ -562,6 +568,7 @@ export function App() {
       .then((allMeta) => {
         if (cancelled) return;
         setSf2MetaBySlot(allMeta);
+        setMasterTrackPresets(allMeta.master?.masterTrackPresets ?? {});
         const statuses: Partial<Record<Sf2Slot, string>> = {};
         for (const slot of SF2_SLOTS) {
           if (allMeta[slot]) statuses[slot] = 'Saved';
@@ -660,6 +667,19 @@ export function App() {
                 slot,
                 record.selectedPreset
               );
+              if (slot === 'master' && record.masterTrackPresets) {
+                (['drums', 'bass', 'keys'] as const).forEach((track) => {
+                  const override = record.masterTrackPresets?.[track];
+                  if (override && !sf2MetaBySlot[track]) {
+                    engine.setSlotPreset(
+                      track,
+                      override.bank,
+                      override.program,
+                      override.name
+                    );
+                  }
+                });
+              }
               setSf2StatusBySlot((prev) => ({ ...prev, [slot]: 'Active' }));
             } catch {
               setSf2StatusBySlot((prev) => ({ ...prev, [slot]: 'Fallback' }));
@@ -1240,6 +1260,17 @@ export function App() {
       const buffer = await file.arrayBuffer();
       const meta = await saveSf2(file.name, buffer, slot);
       setSf2MetaBySlot((prev) => ({ ...prev, [slot]: meta }));
+      if (slot === 'master') {
+        setMasterTrackPresets({});
+      } else {
+        setMasterTrackPresets((prev) => {
+          if (!prev[slot]) return prev;
+          const next = { ...prev };
+          delete next[slot];
+          return next;
+        });
+        updateMasterTrackPreset(slot, null).catch(() => {});
+      }
       if (engineRef.current) {
         await engineRef.current.ensureAudioReady();
         const presets = await engineRef.current.loadSoundFontBuffer(buffer, file.name, slot);
@@ -1284,6 +1315,57 @@ export function App() {
     []
   );
 
+  const handleSelectMasterTrackPreset = useCallback(
+    async (track: Sf2TrackSlot, preset: Sf2PresetOption | null) => {
+      if (preset) {
+        engineRef.current?.setSlotPreset(track, preset.bank, preset.program, preset.name);
+      } else {
+        engineRef.current?.clearSlotPreset(track);
+      }
+      const nextSelection: Sf2PresetSelection | null = preset
+        ? {
+            bank: preset.bank,
+            program: preset.program,
+            name: preset.name,
+          }
+        : null;
+      setMasterTrackPresets((prev) => {
+        const next = { ...prev };
+        if (nextSelection) {
+          next[track] = nextSelection;
+        } else {
+          delete next[track];
+        }
+        return next;
+      });
+      setSf2MetaBySlot((prev) => {
+        const master = prev.master;
+        if (!master) return prev;
+        const nextMap: Partial<Record<Sf2TrackSlot, Sf2PresetSelection | null>> = {
+          ...(master.masterTrackPresets ?? {}),
+        };
+        if (nextSelection) {
+          nextMap[track] = nextSelection;
+        } else {
+          delete nextMap[track];
+        }
+        return {
+          ...prev,
+          master: {
+            ...master,
+            masterTrackPresets: Object.keys(nextMap).length > 0 ? nextMap : undefined,
+          },
+        };
+      });
+      try {
+        await updateMasterTrackPreset(track, nextSelection);
+      } catch {
+        // Non-fatal persistence fallback
+      }
+    },
+    []
+  );
+
   const handlePreviewSf2Slot = useCallback((slot: Sf2Slot) => {
     engineRef.current?.previewSlotSound(slot).catch(() => {});
   }, []);
@@ -1296,6 +1378,9 @@ export function App() {
       setSf2MetaBySlot((prev) => ({ ...prev, [slot]: null }));
       setSf2PresetsBySlot((prev) => ({ ...prev, [slot]: [] }));
       setSf2StatusBySlot((prev) => ({ ...prev, [slot]: undefined }));
+      if (slot === 'master') {
+        setMasterTrackPresets({});
+      }
     } finally {
       setSf2LoadingSlot(null);
     }
@@ -1856,9 +1941,11 @@ export function App() {
                   sf2LoadingSlot={sf2LoadingSlot}
                   sf2StatusBySlot={sf2StatusBySlot}
                   sf2PresetsBySlot={sf2PresetsBySlot}
+                  masterTrackPresets={masterTrackPresets}
                   sf2UploadError={sf2UploadError}
                   onSf2UploadError={setSf2UploadError}
                   onSelectSf2Preset={handleSelectSf2Preset}
+                  onSelectMasterTrackPreset={handleSelectMasterTrackPreset}
                   onPreviewSf2Slot={handlePreviewSf2Slot}
                   onLoadSf2File={handleLoadSf2File}
                   onClearSf2={handleClearSf2}

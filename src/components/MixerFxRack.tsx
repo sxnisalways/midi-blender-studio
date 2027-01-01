@@ -11,13 +11,19 @@ import {
   X,
 } from 'lucide-react';
 import { GROOVE_FEEL_OPTIONS, GrooveFeelId } from '../audio/humanizer';
-import type { EngineMode, Sf2PresetOption } from '../audio/soundEngine';
+import {
+  EngineMode,
+  filterPresetsForTrack,
+  Sf2PresetOption,
+} from '../audio/soundEngine';
 import {
   formatByteSize,
   getTotalSf2Bytes,
   SF2_RAM_WARNING_BYTES,
   Sf2Metadata,
+  Sf2PresetSelection,
   Sf2Slot,
+  Sf2TrackSlot,
   validateSf2FileName,
 } from '../storage/sf2Store';
 import { RotaryDial } from './RotaryDial';
@@ -42,9 +48,11 @@ interface MixerFxRackProps {
   sf2LoadingSlot: Sf2Slot | null;
   sf2StatusBySlot: Partial<Record<Sf2Slot, string>>;
   sf2PresetsBySlot: Record<Sf2Slot, Sf2PresetOption[]>;
+  masterTrackPresets: Partial<Record<Sf2TrackSlot, Sf2PresetSelection | null>>;
   sf2UploadError: string | null;
   onSf2UploadError: (message: string | null) => void;
   onSelectSf2Preset: (slot: Sf2Slot, preset: Sf2PresetOption) => void;
+  onSelectMasterTrackPreset: (track: Sf2TrackSlot, preset: Sf2PresetOption | null) => void;
   onPreviewSf2Slot: (slot: Sf2Slot) => void;
   onLoadSf2File: (file: File, slot: Sf2Slot) => void;
   onClearSf2: (slot: Sf2Slot) => void;
@@ -122,9 +130,11 @@ export function MixerFxRack({
   sf2LoadingSlot,
   sf2StatusBySlot,
   sf2PresetsBySlot,
+  masterTrackPresets,
   sf2UploadError,
   onSf2UploadError,
   onSelectSf2Preset,
+  onSelectMasterTrackPreset,
   onPreviewSf2Slot,
   onLoadSf2File,
   onClearSf2,
@@ -431,10 +441,15 @@ export function MixerFxRack({
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {SF2_SLOT_DEFS.map((def) => {
               const meta = sf2MetaBySlot[def.slot];
+              const masterMeta = sf2MetaBySlot.master;
+              const masterPresets = sf2PresetsBySlot.master ?? [];
+              const trackSlot = def.slot !== 'master' ? (def.slot as Sf2TrackSlot) : null;
+              const usingMaster = Boolean(trackSlot && !meta && masterMeta);
               const isLoading = sf2LoadingSlot === def.slot;
               const status = sf2StatusBySlot[def.slot];
               const presets = sf2PresetsBySlot[def.slot] ?? [];
               const savedPreset = meta?.selectedPreset;
+              const masterTrackOverride = trackSlot ? masterTrackPresets[trackSlot] ?? null : null;
 
               const presetOptions: Sf2PresetOption[] =
                 presets.length > 0
@@ -449,11 +464,57 @@ export function MixerFxRack({
                     ]
                   : [];
 
-              const selectedValue = savedPreset
+              const recommendedPresets =
+                usingMaster && trackSlot
+                  ? filterPresetsForTrack(masterPresets, trackSlot, false)
+                  : [];
+              const recommendedKeys = new Set(
+                recommendedPresets.map((p) => `${p.bank}:${p.program}`)
+              );
+              const remainingPresets =
+                usingMaster && trackSlot
+                  ? masterPresets.filter((p) => !recommendedKeys.has(`${p.bank}:${p.program}`))
+                  : [];
+              const recommendedGroupLabel =
+                trackSlot === 'drums'
+                  ? 'Recommended Drum Kits'
+                  : trackSlot === 'bass'
+                  ? 'Recommended Bass'
+                  : 'Recommended Piano & Keys';
+
+              const masterFallbackPool: Sf2PresetOption[] =
+                usingMaster && masterPresets.length > 0
+                  ? masterPresets
+                  : usingMaster && masterTrackOverride
+                  ? [
+                      {
+                        bank: masterTrackOverride.bank,
+                        program: masterTrackOverride.program,
+                        name:
+                          masterTrackOverride.name ?? `Preset ${masterTrackOverride.program}`,
+                      },
+                    ]
+                  : [];
+
+              const selectedValue = usingMaster
+                ? masterTrackOverride
+                  ? `${masterTrackOverride.bank}:${masterTrackOverride.program}`
+                  : ''
+                : savedPreset
                 ? `${savedPreset.bank}:${savedPreset.program}`
                 : presetOptions.length > 0
                 ? `${presetOptions[0].bank}:${presetOptions[0].program}`
                 : '';
+
+              const selectDisabled = usingMaster
+                ? masterFallbackPool.length === 0
+                : presetOptions.length === 0;
+
+              const formatPresetLabel = (p: Sf2PresetOption) =>
+                `B${String(p.bank).padStart(3, '0')}:P${String(p.program).padStart(
+                  3,
+                  '0'
+                )} · ${p.name}`;
 
               return (
                 <div
@@ -464,11 +525,18 @@ export function MixerFxRack({
                     <span className={`text-[11px] font-bold ${def.accentClass}`}>
                       {def.label}
                     </span>
-                    {meta && (
+                    {meta ? (
                       <span className="font-lcd rounded border border-white/[0.08] bg-[#181A20] px-1.5 py-0.5 text-[10px] text-[#E4E4E7]">
                         {formatByteSize(meta.size)}
                       </span>
-                    )}
+                    ) : usingMaster && trackSlot ? (
+                      <span
+                        data-testid={`sf2-using-master-${trackSlot}`}
+                        className="font-lcd rounded border border-sky-400/35 bg-sky-500/12 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300"
+                      >
+                        Using Master
+                      </span>
+                    ) : null}
                   </div>
 
                   <div className="flex items-center gap-1.5">
@@ -532,9 +600,24 @@ export function MixerFxRack({
                       data-testid={`sf2-preset-select-${def.slot}`}
                       aria-label={`${def.label} preset and bank`}
                       value={selectedValue}
-                      disabled={presetOptions.length === 0}
+                      disabled={selectDisabled}
                       onChange={(e) => {
-                        const [bankStr, progStr] = e.target.value.split(':');
+                        const val = e.target.value;
+                        if (usingMaster && trackSlot) {
+                          if (!val) {
+                            onSelectMasterTrackPreset(trackSlot, null);
+                            return;
+                          }
+                          const [bankStr, progStr] = val.split(':');
+                          const bank = Number(bankStr);
+                          const program = Number(progStr);
+                          const found = masterFallbackPool.find(
+                            (p) => p.bank === bank && p.program === program
+                          );
+                          if (found) onSelectMasterTrackPreset(trackSlot, found);
+                          return;
+                        }
+                        const [bankStr, progStr] = val.split(':');
                         const bank = Number(bankStr);
                         const program = Number(progStr);
                         const found = presetOptions.find(
@@ -544,23 +627,70 @@ export function MixerFxRack({
                       }}
                       className="font-lcd min-h-[44px] w-full min-w-0 rounded-lg border border-white/[0.08] bg-[#14161B] px-2 text-[11px] text-[#E4E4E7] outline-none transition focus:border-white/30 disabled:opacity-55"
                     >
-                      {presetOptions.length === 0 ? (
+                      {usingMaster && trackSlot ? (
+                        masterFallbackPool.length === 0 ? (
+                          <option value="">
+                            {trackSlot === 'drums'
+                              ? 'Auto (Standard Kit)'
+                              : 'Auto (Follow Board)'}
+                          </option>
+                        ) : (
+                          <>
+                            <option value="" className="bg-[#14161B] text-[#F8FAFC]">
+                              {trackSlot === 'drums'
+                                ? 'Auto (Standard Kit)'
+                                : 'Auto (Follow Board)'}
+                            </option>
+                            {recommendedPresets.length > 0 ? (
+                              <optgroup label={recommendedGroupLabel}>
+                                {recommendedPresets.map((p) => (
+                                  <option
+                                    key={`rec-${p.bank}:${p.program}`}
+                                    value={`${p.bank}:${p.program}`}
+                                    className="bg-[#14161B] text-[#F8FAFC]"
+                                  >
+                                    {formatPresetLabel(p)}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            ) : (
+                              masterFallbackPool.map((p) => (
+                                <option
+                                  key={`${p.bank}:${p.program}`}
+                                  value={`${p.bank}:${p.program}`}
+                                  className="bg-[#14161B] text-[#F8FAFC]"
+                                >
+                                  {formatPresetLabel(p)}
+                                </option>
+                              ))
+                            )}
+                            {remainingPresets.length > 0 && (
+                              <optgroup label="All Presets">
+                                {remainingPresets.map((p) => (
+                                  <option
+                                    key={`all-${p.bank}:${p.program}`}
+                                    value={`${p.bank}:${p.program}`}
+                                    className="bg-[#14161B] text-[#F8FAFC]"
+                                  >
+                                    {formatPresetLabel(p)}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
+                          </>
+                        )
+                      ) : presetOptions.length === 0 ? (
                         <option value="">Built-in fallback</option>
                       ) : (
-                        presetOptions.map((p) => {
-                          const label = `B${String(p.bank).padStart(3, '0')}:P${String(
-                            p.program
-                          ).padStart(3, '0')} · ${p.name}`;
-                          return (
-                            <option
-                              key={`${p.bank}:${p.program}`}
-                              value={`${p.bank}:${p.program}`}
-                              className="bg-[#14161B] text-[#F8FAFC]"
-                            >
-                              {label}
-                            </option>
-                          );
-                        })
+                        presetOptions.map((p) => (
+                          <option
+                            key={`${p.bank}:${p.program}`}
+                            value={`${p.bank}:${p.program}`}
+                            className="bg-[#14161B] text-[#F8FAFC]"
+                          >
+                            {formatPresetLabel(p)}
+                          </option>
+                        ))
                       )}
                     </select>
                   </div>
@@ -572,6 +702,8 @@ export function MixerFxRack({
                     >
                       {meta
                         ? meta.name
+                        : usingMaster && masterMeta
+                        ? `Using Master · ${masterMeta.name}`
                         : def.slot === 'master'
                         ? 'Fallback if slot empty'
                         : 'Built-in fallback'}
@@ -580,6 +712,11 @@ export function MixerFxRack({
                       <span className="font-lcd shrink-0 text-[#22C55E]">{status}</span>
                     )}
                   </div>
+                  {def.slot === 'master' && (
+                    <p className="text-[10px] leading-snug text-[#717887]">
+                      Shared across Drums, Bass &amp; Piano unless a dedicated .sf2 is loaded.
+                    </p>
+                  )}
                 </div>
               );
             })}

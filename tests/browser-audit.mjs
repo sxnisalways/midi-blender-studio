@@ -376,6 +376,31 @@ async function runAudit() {
         failures.push(`${vp.name} .7z archive warning banner missing or invalid`);
       }
 
+      // Verify all 4 SF2 slots render with >= 44px touch targets and Master helper note
+      const sf2Slots = [
+        { slot: 'drums', loadId: 'load-sf2-drums-btn' },
+        { slot: 'bass', loadId: 'load-sf2-bass-btn' },
+        { slot: 'keys', loadId: 'load-sf2-keys-btn' },
+        { slot: 'master', loadId: 'load-sf2-btn' },
+      ];
+      for (const s of sf2Slots) {
+        for (const testId of [s.loadId, `sf2-preview-${s.slot}`, `sf2-preset-select-${s.slot}`]) {
+          const el = page.locator(`[data-testid="${testId}"]`);
+          const box = await el.boundingBox();
+          if (!box || box.height < 44) {
+            failures.push(`${vp.name} ${testId} height < 44px (${box?.height})`);
+          }
+        }
+      }
+      const masterHelperText = await page.locator('[data-testid="utility-modal-fx"]').innerText();
+      const hasMasterNote = masterHelperText.includes(
+        'Shared across Drums, Bass & Piano unless a dedicated .sf2 is loaded.'
+      );
+      if (!hasMasterNote) {
+        failures.push(`${vp.name} Master Fallback helper note missing`);
+      }
+      console.log(`[AUDIT][${vp.name}] SF2 4 slots >=44px verified, masterNote=${hasMasterNote}`);
+
       // Close modal
       await page.locator('[data-testid="utility-modal-close"]').click();
       await page.waitForTimeout(100);

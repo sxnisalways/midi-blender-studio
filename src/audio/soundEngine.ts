@@ -65,6 +65,51 @@ export interface Sf2PresetOption {
   name: string;
 }
 
+/**
+ * Pure category filter for picking Drums kits, Bass presets, and Piano/Keys presets
+ * from a shared General MIDI SoundFont (e.g. GeneralUser-GS.sf2).
+ */
+export function filterPresetsForTrack(
+  presets: Sf2PresetOption[],
+  track: 'drums' | 'bass' | 'keys',
+  showAll = false
+): Sf2PresetOption[] {
+  if (!presets.length) return [];
+
+  if (track === 'drums') {
+    if (showAll) {
+      return [...presets].sort((a, b) => {
+        const aDrum = a.bank >= 128 ? 0 : 1;
+        const bDrum = b.bank >= 128 ? 0 : 1;
+        if (aDrum !== bDrum) return aDrum - bDrum;
+        return a.bank !== b.bank ? a.bank - b.bank : a.program - b.program;
+      });
+    }
+    const drumBank = presets.filter((p) => p.bank >= 128);
+    return drumBank.length > 0 ? drumBank : [...presets];
+  }
+
+  const melodic = presets.filter((p) => p.bank < 128);
+  const melodicPool = melodic.length > 0 ? melodic : [...presets];
+
+  if (showAll) {
+    return melodicPool;
+  }
+
+  if (track === 'bass') {
+    const matched = melodicPool.filter(
+      (p) => (p.program >= 32 && p.program <= 39) || /bass/i.test(p.name)
+    );
+    return matched.length > 0 ? matched : melodicPool;
+  }
+
+  // track === 'keys'
+  const matched = melodicPool.filter(
+    (p) => (p.program >= 0 && p.program <= 31) || (p.program >= 88 && p.program <= 95)
+  );
+  return matched.length > 0 ? matched : melodicPool;
+}
+
 export interface EffectsState {
   reverb: number; // 0..100
   chorus: number; // 0..100
@@ -565,6 +610,16 @@ export class SoundEngine {
     }
     delete this.sf2SelectedPreset[slot];
     this.emitPresetList(slot, []);
+
+    if (slot === 'master') {
+      (['drums', 'bass', 'keys'] as const).forEach((track) => {
+        if (!this.sf2Synths[track]) {
+          delete this.sf2SelectedPreset[track];
+        }
+      });
+    } else if (this.sf2Synths.master) {
+      this.restoreDefaultTrackChannel(slot, this.sf2Synths.master);
+    }
   }
 
   setEffects(fx: EffectsState): void {
@@ -686,10 +741,56 @@ export class SoundEngine {
     }
   }
 
+  private applyChannelPresetOnSynth(
+    synth: Sf2SynthLike,
+    ch: number,
+    isDrumBank: boolean,
+    bankMsb: number,
+    prog: number
+  ): void {
+    try {
+      synth.midiChannels?.[ch]?.setDrums?.(isDrumBank);
+    } catch {
+      // Ignore if mock/older worklet lacks setDrums
+    }
+    if (isDrumBank) {
+      synth.controllerChange(ch, 0, 0);
+      synth.controllerChange(ch, 32, 0);
+    } else {
+      synth.controllerChange(ch, 0, bankMsb & 0x7f);
+      synth.controllerChange(ch, 32, 0);
+    }
+    synth.programChange(ch, prog);
+  }
+
+  private restoreDefaultTrackChannel(slot: 'drums' | 'bass' | 'keys', synth: Sf2SynthLike): void {
+    if (slot === 'drums') {
+      this.applyChannelPresetOnSynth(synth, 9, true, 0, 0);
+    } else if (slot === 'bass') {
+      this.applyChannelPresetOnSynth(
+        synth,
+        0,
+        false,
+        0,
+        getBassPatchMeta(this.bassPatch).gmProgram
+      );
+    } else {
+      this.applyChannelPresetOnSynth(
+        synth,
+        1,
+        false,
+        0,
+        getKeysPatchMeta(this.keysPatch).gmProgram
+      );
+    }
+  }
+
   /**
    * Selects a specific SF2 Bank & Program for a slot.
-   * For the drums slot (MIDI channel 9), supports Bank 0 custom drum kits
-   * by disabling GM/GS drum lock via setDrums(false) when bank < 128.
+   * When a track slot ('drums' | 'bass' | 'keys') has no dedicated .sf2 loaded
+   * and the 'master' .sf2 IS loaded, routes the bank/program strictly to that
+   * track's isolated MIDI channel on the shared master synth (drums=CH 9, bass=CH 0, keys=CH 1).
+   * For drums (MIDI channel 9), supports Bank 0 custom drum kits by calling setDrums(false).
    */
   setSlotPreset(slot: Sf2Slot, bank: number, program: number, name?: string): void {
     const safeBank = Math.max(0, Math.min(128, Math.round(bank)));
@@ -700,40 +801,40 @@ export class SoundEngine {
       ...(name !== undefined ? { name } : {}),
     };
 
-    const synth = this.sf2Synths[slot];
+    const synth =
+      slot === 'master'
+        ? this.sf2Synths.master
+        : this.sf2Synths[slot] ?? this.sf2Synths.master;
     if (!synth) return;
-
-    const applyChannelPreset = (ch: number, isDrumBank: boolean, bankMsb: number, prog: number) => {
-      try {
-        synth.midiChannels?.[ch]?.setDrums?.(isDrumBank);
-      } catch {
-        // Ignore if mock/older worklet lacks setDrums
-      }
-      if (isDrumBank) {
-        synth.controllerChange(ch, 0, 0);
-        synth.controllerChange(ch, 32, 0);
-      } else {
-        synth.controllerChange(ch, 0, bankMsb & 0x7f);
-        synth.controllerChange(ch, 32, 0);
-      }
-      synth.programChange(ch, prog);
-    };
 
     if (slot === 'drums') {
       const isDrumBank = safeBank >= 128;
-      applyChannelPreset(9, isDrumBank, isDrumBank ? 0 : safeBank, safeProgram);
+      this.applyChannelPresetOnSynth(synth, 9, isDrumBank, isDrumBank ? 0 : safeBank, safeProgram);
     } else if (slot === 'bass') {
-      applyChannelPreset(0, safeBank >= 128, safeBank >= 128 ? 0 : safeBank, safeProgram);
+      const isDrumBank = safeBank >= 128;
+      this.applyChannelPresetOnSynth(synth, 0, isDrumBank, isDrumBank ? 0 : safeBank, safeProgram);
     } else if (slot === 'keys') {
-      applyChannelPreset(1, safeBank >= 128, safeBank >= 128 ? 0 : safeBank, safeProgram);
+      const isDrumBank = safeBank >= 128;
+      this.applyChannelPresetOnSynth(synth, 1, isDrumBank, isDrumBank ? 0 : safeBank, safeProgram);
     } else {
       // master fallback slot
       if (safeBank >= 128) {
-        applyChannelPreset(9, true, 0, safeProgram);
+        this.applyChannelPresetOnSynth(synth, 9, true, 0, safeProgram);
       } else {
-        applyChannelPreset(1, false, safeBank, safeProgram);
+        this.applyChannelPresetOnSynth(synth, 1, false, safeBank, safeProgram);
       }
     }
+  }
+
+  /**
+   * Clears any manual SF2 preset override for a track slot so Bass/Keys resume
+   * following BassBoard/KeysBoard GM patch programs and Drums resumes standard kit B128:P000.
+   */
+  clearSlotPreset(slot: 'drums' | 'bass' | 'keys'): void {
+    delete this.sf2SelectedPreset[slot];
+    const synth = this.getSynthForTrack(slot);
+    if (!synth) return;
+    this.restoreDefaultTrackChannel(slot, synth);
   }
 
   /**
@@ -971,6 +1072,14 @@ export class SoundEngine {
         if (this.sf2SelectedPreset[slot]) {
           const sel = this.sf2SelectedPreset[slot]!;
           this.setSlotPreset(slot, sel.bank, sel.program, sel.name);
+        }
+        if (slot === 'master') {
+          (['drums', 'bass', 'keys'] as const).forEach((track) => {
+            if (!this.sf2Synths[track] && this.sf2SelectedPreset[track]) {
+              const sel = this.sf2SelectedPreset[track]!;
+              this.setSlotPreset(track, sel.bank, sel.program, sel.name);
+            }
+          });
         }
       });
     } catch {
