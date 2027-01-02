@@ -3,8 +3,10 @@ import { BookmarkPlus, Minus, Piano, Plus, RotateCcw, Sparkles } from 'lucide-re
 import {
   KEYS_PATCHES,
   KEYS_STYLE_PROFILES,
+  KEYS_TENSION_OPTIONS,
   KeysPatchId,
   KeysStyleId,
+  KeysTensionLevel,
   MusicalKey,
   parseRomanChord,
 } from '../data/styleDna';
@@ -16,6 +18,8 @@ interface KeysBoardProps {
   chords: string[];
   keysStyle: KeysStyleId;
   keysPatch: KeysPatchId;
+  keysTension: KeysTensionLevel;
+  keysAutoFill: boolean;
   stepsPerBar: 12 | 16;
   activeStepMask: number[];
   hasCustomMask: boolean;
@@ -23,6 +27,8 @@ interface KeysBoardProps {
   isPlaying?: boolean;
   onSelectKeysStyle: (style: KeysStyleId) => void;
   onChangeKeysPatch: (patch: KeysPatchId) => void;
+  onChangeKeysTension: (level: KeysTensionLevel) => void;
+  onToggleKeysAutoFill: () => void;
   onToggleRhythmStep: (stepIndex: number) => void;
   onResetRhythmMask: () => void;
   onTriggerNote: (midiNote: number, velocity?: number, durationMs?: number) => void;
@@ -47,6 +53,8 @@ export function KeysBoard({
   chords,
   keysStyle,
   keysPatch,
+  keysTension,
+  keysAutoFill,
   stepsPerBar,
   activeStepMask,
   hasCustomMask,
@@ -54,6 +62,8 @@ export function KeysBoard({
   isPlaying = false,
   onSelectKeysStyle,
   onChangeKeysPatch,
+  onChangeKeysTension,
+  onToggleKeysAutoFill,
   onToggleRhythmStep,
   onResetRhythmMask,
   onTriggerNote,
@@ -270,8 +280,8 @@ export function KeysBoard({
             })}
           </div>
 
-          {/* 8 Selectable Thai Indie Keys Style Cards */}
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          {/* 9 Selectable Thai Indie Keys Style Cards */}
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
             {KEYS_STYLE_PROFILES.map((style) => {
               const active = keysStyle === style.id;
               return (
@@ -294,6 +304,55 @@ export function KeysBoard({
                 </button>
               );
             })}
+          </div>
+
+          {/* Keys Tension Color & Auto Piano Fill Controls */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-[#111214] p-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#9BA1AE]">
+                Tension Color
+              </span>
+              <div
+                role="group"
+                aria-label="Keys tension color"
+                className="inline-flex items-center rounded-xl border border-white/[0.08] bg-[#0E0F12] p-0.5"
+              >
+                {KEYS_TENSION_OPTIONS.map((opt) => {
+                  const active = keysTension === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-testid={`keys-tension-${opt.id}`}
+                      aria-pressed={active}
+                      onClick={() => onChangeKeysTension(opt.id)}
+                      className={`font-lcd min-h-[44px] rounded-lg px-3 text-xs font-bold transition ${
+                        active
+                          ? 'bg-[#9D6FE8] text-[#0E0F12]'
+                          : 'text-[#9BA1AE] hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              data-testid="keys-auto-fill-toggle"
+              aria-pressed={keysAutoFill}
+              onClick={onToggleKeysAutoFill}
+              className={`font-lcd inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition active:scale-95 ${
+                keysAutoFill
+                  ? 'border-[#22C55E]/70 bg-[#22C55E]/15 text-[#86EFAC]'
+                  : 'border-white/[0.1] bg-[#191B21] text-[#9BA1AE] hover:text-white'
+              }`}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>Auto Piano Fill: {keysAutoFill ? 'ON' : 'OFF'}</span>
+            </button>
           </div>
 
           {/* 1-Row Keys Rhythm Strip */}

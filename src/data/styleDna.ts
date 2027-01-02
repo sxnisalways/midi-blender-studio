@@ -229,7 +229,7 @@ export const SLASH_BASS_OPTIONS = [
 export function splitBarChords(barEntry: string): string[] {
   const parts = barEntry
     .trim()
-    .split(/\s+/)
+    .split(/\s*\|\s*|\s+/)
     .map((p) => p.trim())
     .filter(Boolean);
   return parts.slice(0, 2);
@@ -269,6 +269,13 @@ export const CHORD_QUALITIES = [
   'm9',
   'm6',
   'sus4',
+  'sus2',
+  'maj9',
+  '9',
+  '7sus4',
+  'm11',
+  '11',
+  'dim7',
 ] as const;
 
 export type ChordQuality = (typeof CHORD_QUALITIES)[number];
@@ -329,16 +336,19 @@ function computeChordIntervals(suffixRaw: string, isMinorDefault: boolean): numb
 
   if (suffix.includes('dim7')) return [0, 3, 6, 9];
   if (suffix.includes('dim')) return [0, 3, 6];
+  if (suffix.includes('7sus4')) return [0, 5, 7, 10];
+  if (suffix.includes('m11')) return [0, 3, 7, 10, 14, 17];
   if (suffix.includes('maj9')) return [0, 4, 7, 11, 14];
   if (suffix.includes('maj7')) return [0, 4, 7, 11];
   if (suffix.includes('m9')) return [0, 3, 7, 10, 14];
   if (suffix.includes('m7')) return [0, 3, 7, 10];
   if (suffix.includes('add9')) return isMinor ? [0, 3, 7, 14] : [0, 4, 7, 14];
+  if (suffix.includes('sus4')) return [0, 5, 7];
+  if (suffix.includes('sus2')) return [0, 2, 7];
+  if (suffix.includes('11')) return [0, 5, 7, 10, 14];
   if (suffix.includes('9')) return [0, 4, 7, 10, 14];
   if (suffix.includes('6')) return isMinor ? [0, 3, 7, 9] : [0, 4, 7, 9];
   if (suffix.includes('7')) return isMinor ? [0, 3, 7, 10] : [0, 4, 7, 10];
-  if (suffix.includes('sus4')) return [0, 5, 7];
-  if (suffix.includes('sus2')) return [0, 2, 7];
   return isMinor ? [0, 3, 7] : [0, 4, 7];
 }
 
@@ -379,7 +389,7 @@ function buildParsedChordFromPitch(
 export function isAbsoluteChordSymbol(input: string): boolean {
   const trimmed = input.trim();
   return (
-    /^[A-G]([b#]?)(maj9|maj7|maj|m9|m7|m6|m|add9|dim7|dim|sus4|sus2|9|7|6)?(\/[A-G][b#]?)?$/i.test(
+    /^[A-G]([b#]?)(maj9|maj7|maj|m11|m9|m7|m6|m|add9|dim7|dim|7sus4|sus4|sus2|11|9|7|6)?(\/[A-G][b#]?)?$/i.test(
       trimmed
     ) && /^[A-G]/.test(trimmed)
   );
@@ -472,25 +482,40 @@ export function splitChordParts(symbol: string): {
     const offset = acc === 'b' ? -1 : acc === '#' ? 1 : 0;
     const root = SEMITONE_TO_FLAT_ROOT[((base + offset) % 12 + 12) % 12];
     const qRaw = suffix.trim() || 'maj';
+    const qLower = qRaw.toLowerCase();
     const quality = (CHORD_QUALITIES as readonly string[]).includes(qRaw)
       ? (qRaw as ChordQuality)
-      : qRaw.toLowerCase().startsWith('m7')
-      ? 'm7'
-      : qRaw.toLowerCase().startsWith('m9')
-      ? 'm9'
-      : qRaw.toLowerCase().startsWith('m6')
-      ? 'm6'
-      : qRaw.toLowerCase().startsWith('maj7')
+      : qLower.startsWith('7sus4')
+      ? '7sus4'
+      : qLower.startsWith('m11')
+      ? 'm11'
+      : qLower.startsWith('maj9')
+      ? 'maj9'
+      : qLower.startsWith('maj7')
       ? 'maj7'
-      : qRaw.toLowerCase().startsWith('add9')
+      : qLower.startsWith('dim7')
+      ? 'dim7'
+      : qLower.startsWith('add9')
       ? 'add9'
-      : qRaw.toLowerCase().startsWith('sus4')
+      : qLower.startsWith('sus4')
       ? 'sus4'
-      : qRaw.toLowerCase().startsWith('m') && !qRaw.toLowerCase().startsWith('maj')
+      : qLower.startsWith('sus2')
+      ? 'sus2'
+      : qLower.startsWith('m9')
+      ? 'm9'
+      : qLower.startsWith('m7')
+      ? 'm7'
+      : qLower.startsWith('m6')
+      ? 'm6'
+      : qLower.startsWith('11')
+      ? '11'
+      : qLower.startsWith('9')
+      ? '9'
+      : qLower.startsWith('m') && !qLower.startsWith('maj')
       ? 'm'
-      : qRaw.includes('7')
+      : qLower.includes('7')
       ? '7'
-      : qRaw.includes('6')
+      : qLower.includes('6')
       ? '6'
       : 'maj';
     return { root, quality, bass };
@@ -1278,7 +1303,8 @@ export type KeysStyleId =
   | 'indie-ep-comp'
   | 'dream-sparkle'
   | 'acoustic-strum'
-  | 'chorus-lush';
+  | 'chorus-lush'
+  | 'ballad-accomp';
 
 export interface KeysStyleProfile {
   id: KeysStyleId;
@@ -1393,6 +1419,23 @@ export const KEYS_STYLE_PROFILES: KeysStyleProfile[] = [
       7,
       'chord',
       ['open', undefined, undefined, undefined, 'right', undefined, undefined, undefined, 'open', undefined, undefined, undefined, 'right', undefined, 'right', undefined]
+    ),
+  },
+  {
+    id: 'ballad-accomp',
+    label: 'Ballad Accomp',
+    subtitle: 'Flowing 2-hand ballad piano',
+    steps68: makeSynth(
+      [92, 0, 62, 68, 0, 60, 84, 0, 66, 72, 0, 0],
+      4,
+      'chord',
+      ['left', undefined, 'right', 'right', undefined, 'right', 'left', undefined, 'right', 'right', undefined, undefined]
+    ),
+    steps44: makeSynth(
+      [94, 0, 60, 0, 74, 0, 66, 0, 88, 0, 62, 0, 76, 0, 0, 0],
+      4,
+      'chord',
+      ['left', undefined, 'right', undefined, 'right', undefined, 'right', undefined, 'left', undefined, 'right', undefined, 'right', undefined, undefined, undefined]
     ),
   },
 ];
@@ -1682,4 +1725,184 @@ export function suggestChordsForKey(
   const list = CHORD_SUGGESTIONS_BY_SECTION[sectionType] ?? CHORD_SUGGESTIONS_BY_SECTION.verse;
   const idx = ((Math.floor(variantIndex) % list.length) + list.length) % list.length;
   return list[idx].map((roman) => transposeRomanToAbsolute(roman, key));
+}
+
+export type KeysTensionLevel = 'clean' | 'warm' | 'lush';
+
+export const KEYS_TENSION_OPTIONS: { id: KeysTensionLevel; label: string; subtitle: string }[] = [
+  { id: 'clean', label: 'Clean', subtitle: 'Pure chord tones' },
+  { id: 'warm', label: 'Warm', subtitle: 'Add9 / maj7 color' },
+  { id: 'lush', label: 'Lush', subtitle: 'Add9 / 11th / 13th' },
+];
+
+function fitPitchClassInRange(pitchClass: number, minMidi: number, maxMidi: number): number {
+  const pc = ((pitchClass % 12) + 12) % 12;
+  let candidate = minMidi + (((pc - (minMidi % 12)) % 12) + 12) % 12;
+  if (candidate > maxMidi) candidate -= 12;
+  return Math.max(minMidi, Math.min(maxMidi, candidate));
+}
+
+/**
+ * Enriches Keys right-hand chord MIDI notes with ballad tension colors without
+ * introducing semitone clashes or touching the Bass track.
+ */
+export function applyKeysTensionToMidiNotes(
+  midiNotes: number[],
+  chord: ParsedChord,
+  tension: KeysTensionLevel
+): number[] {
+  if (tension === 'clean' || midiNotes.length === 0) {
+    return midiNotes;
+  }
+
+  const rootPc =
+    ((chord.rootSemitone ?? (chord.bassMidi % 12)) % 12 + 12) % 12;
+  const ivSet = new Set(chord.scaleIntervals.map((iv) => ((iv % 12) + 12) % 12));
+  const hasMinorThird = ivSet.has(3);
+  const hasMajorThird = ivSet.has(4);
+  const hasDimFifth = ivSet.has(6) && !ivSet.has(7);
+  const hasSus = (ivSet.has(2) || ivSet.has(5)) && !hasMajorThird && !hasMinorThird;
+  const hasMinorSeventh = ivSet.has(10);
+  const hasMajorSeventh = ivSet.has(11);
+  const isDom7 = hasMajorThird && hasMinorSeventh && !hasMajorSeventh;
+
+  const isLush = tension === 'lush';
+  const minMidi = isLush ? 55 : 60;
+  const maxMidi = isLush ? 84 : 81;
+  const maxNotes = isLush ? 6 : 5;
+
+  const result = midiNotes.map((n) => Math.max(minMidi, Math.min(maxMidi, n)));
+  const seenPitchClasses = new Set(result.map((n) => ((n % 12) + 12) % 12));
+
+  const tryAddInterval = (interval: number) => {
+    if (result.length >= maxNotes) return;
+    const pc = (rootPc + ((interval % 12) + 12) % 12) % 12;
+    if (seenPitchClasses.has(pc)) return;
+    // Never add maj7 on dominant 7 or dim7 chords, and avoid semitone clash with existing 7ths
+    if (interval % 12 === 11 && (hasMinorSeventh || hasDimFifth)) return;
+    if (interval % 12 === 10 && hasMajorSeventh) return;
+    const note = fitPitchClassInRange(pc, minMidi, maxMidi);
+    result.push(note);
+    seenPitchClasses.add(pc);
+  };
+
+  if (hasDimFifth || hasSus) {
+    // Keep suspended/diminished chords clean of clashing color additions
+    return [...new Set(result)].sort((a, b) => a - b).slice(0, maxNotes);
+  }
+
+  if (isDom7) {
+    tryAddInterval(14); // 9th
+    if (isLush) tryAddInterval(21); // 13th
+  } else if (hasMinorThird && !hasMajorThird) {
+    tryAddInterval(10); // m7
+    tryAddInterval(14); // 9th
+    if (isLush) tryAddInterval(17); // 11th
+  } else if (hasMajorThird) {
+    tryAddInterval(14); // 9th
+    if (!hasMajorSeventh) tryAddInterval(11); // soft maj7
+    if (isLush) tryAddInterval(21); // 13th
+  }
+
+  return [...new Set(result)].sort((a, b) => a - b).slice(0, maxNotes);
+}
+
+const SEMITONE_TO_SHARP_ROOT: string[] = [
+  'C',
+  'C#',
+  'D',
+  'D#',
+  'E',
+  'F',
+  'F#',
+  'G',
+  'G#',
+  'A',
+  'A#',
+  'B',
+];
+
+const SHARP_KEYS = new Set<MusicalKey>(['G', 'D', 'A', 'E', 'B', 'C']);
+
+function pcToNoteNameForKey(pc: number, key: MusicalKey): string {
+  const norm = ((pc % 12) + 12) % 12;
+  return SHARP_KEYS.has(key)
+    ? SEMITONE_TO_SHARP_ROOT[norm]
+    : SEMITONE_TO_FLAT_ROOT[norm];
+}
+
+function getRawChordRoot(symbol: string): string {
+  const m = /^([A-G][b#]?)/.exec(symbol.trim());
+  return m ? m[1] : symbol.trim();
+}
+
+/**
+ * Inserts classic Thai Pop Ballad passing split-bar chords (using `|`)
+ * while preserving any bar that is already split.
+ */
+export function suggestPassingChords(bars: string[], key: MusicalKey): string[] {
+  if (bars.length === 0) return [];
+  const keyPc = ((KEY_TO_SEMITONE[key] ?? 0) % 12 + 12) % 12;
+
+  return bars.map((bar, i) => {
+    // Idempotency: preserve already-split bars untouched
+    if (bar.includes('|') || splitBarChords(bar).length >= 2) {
+      return bar;
+    }
+
+    const curSym = bar.trim();
+    const nextBarRaw = bars[(i + 1) % bars.length] ?? curSym;
+    const nextTokens = splitBarChords(nextBarRaw);
+    const nextSym = nextTokens[0] ?? curSym;
+
+    const cur = parseRomanChord(curSym, key);
+    const next = parseRomanChord(nextSym, key);
+
+    const curPc = ((cur.rootSemitone ?? (cur.bassMidi % 12)) % 12 + 12) % 12;
+    const nextPc = ((next.rootSemitone ?? (next.bassMidi % 12)) % 12 + 12) % 12;
+    const desc = ((curPc - nextPc) % 12 + 12) % 12;
+    const degreeOffset = ((curPc - keyPc) % 12 + 12) % 12;
+    const nextDegreeOffset = ((nextPc - keyPc) % 12 + 12) % 12;
+
+    const curIv = new Set(cur.scaleIntervals.map((iv) => ((iv % 12) + 12) % 12));
+    const nextIv = new Set(next.scaleIntervals.map((iv) => ((iv % 12) + 12) % 12));
+
+    const isCurMinor = curIv.has(3) && !curIv.has(4) && !curIv.has(6);
+    const isNextMinor = nextIv.has(3) && !nextIv.has(4) && !nextIv.has(6);
+    const isCurMajor = curIv.has(4) && !curIv.has(3);
+    const isNextSingle = !nextBarRaw.includes('|') && nextTokens.length === 1;
+
+    // 1. Walk-down Slash Bass (roots descending 3 or 4 semitones)
+    if (isNextSingle && (desc === 3 || desc === 4)) {
+      if (isCurMajor && isNextMinor && desc === 3) {
+        const fifthName = pcToNoteNameForKey(curPc + 7, key);
+        const leadBassName = pcToNoteNameForKey(curPc - 1, key);
+        return `${curSym} | ${fifthName}/${leadBassName}`;
+      }
+      if (isCurMinor && !isNextMinor && desc === 4) {
+        const stepUpName = pcToNoteNameForKey(nextPc + 2, key);
+        return `${curSym} | ${stepUpName}`;
+      }
+    }
+
+    // 2. Chromatic Minor Walk-down (e.g. C#m -> Bm => C#m | Cm, Dm -> Cm => Dm | C#m, Bm -> Am => Bm | Bbm)
+    if (isCurMinor && isNextMinor && desc === 2) {
+      const passPc = (curPc - 1 + 12) % 12;
+      const chromaticName =
+        passPc === 1 ? 'C#' : passPc === 10 ? 'Bb' : pcToNoteNameForKey(passPc, key);
+      return `${curSym} | ${chromaticName}m`;
+    }
+
+    // 3. Minor-IV Borrowed Color (major IV -> I or V)
+    if (isCurMajor && degreeOffset === 5 && (nextDegreeOffset === 0 || nextDegreeOffset === 7)) {
+      return `${curSym} | ${getRawChordRoot(curSym)}m`;
+    }
+
+    // 4. Sus4 Turnaround (major V on last bar or moving to I)
+    if (isCurMajor && degreeOffset === 7 && (i === bars.length - 1 || nextDegreeOffset === 0)) {
+      return `${getRawChordRoot(curSym)}sus4 | ${curSym}`;
+    }
+
+    return bar;
+  });
 }

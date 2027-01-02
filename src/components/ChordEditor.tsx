@@ -11,6 +11,7 @@ import {
   splitBarChords,
   splitChordParts,
   suggestChordsForKey,
+  suggestPassingChords,
 } from '../data/styleDna';
 
 interface ChordEditorProps {
@@ -116,6 +117,26 @@ export function ChordEditor({
       message: `Suggested ${sectionType} (${musicalKey}): ${next.join(' – ')}`,
     });
     setTimeout(() => setPasteFeedback(null), 2600);
+  };
+
+  const handleAddPassing = () => {
+    const next = suggestPassingChords(visibleChords, musicalKey);
+    const changed = next.some((bar, i) => bar !== visibleChords[i]);
+    if (!changed) {
+      setPasteFeedback({
+        type: 'ok',
+        message: 'Passing chords already present or no transitions matched',
+      });
+      setTimeout(() => setPasteFeedback(null), 2400);
+      return;
+    }
+    onApplyChordList(next);
+    setPasteText(next.join(' | '));
+    setPasteFeedback({
+      type: 'ok',
+      message: `Added passing chords (${musicalKey})`,
+    });
+    setTimeout(() => setPasteFeedback(null), 2400);
   };
 
   return (
@@ -290,33 +311,61 @@ export function ChordEditor({
             })}
           </div>
 
-          {/* Slash Bass Row */}
-          <div className="flex flex-wrap items-center gap-2 pt-0.5">
-            <label
-              htmlFor="chord-bass-select"
-              className="font-lcd text-[10px] font-semibold uppercase tracking-wider text-[#A1A1AA]"
-            >
-              Slash Bass (/Note)
-            </label>
-            <select
-              id="chord-bass-select"
-              data-testid="chord-bass-select"
-              aria-label="Slash bass note"
-              value={editingParts.bass}
-              onChange={(e) =>
-                updateSelectedSlot(
-                  formatChordFromParts(editingParts.root, editingParts.quality, e.target.value)
-                )
-              }
-              className="font-lcd min-h-[44px] rounded-lg border border-white/[0.12] bg-[#232326] px-3 text-xs font-bold text-[#F8FAFC] focus:border-[#38BDF8] focus:outline-none"
-            >
-              <option value="">Auto (Root)</option>
-              {SLASH_BASS_OPTIONS.map((note) => (
-                <option key={note} value={note}>
-                  /{note}
-                </option>
-              ))}
-            </select>
+          {/* Slash Bass + Quality Select Row */}
+          <div className="flex flex-wrap items-center gap-3 pt-0.5">
+            <div className="flex items-center gap-2">
+              <label
+                htmlFor="chord-quality-select"
+                className="font-lcd text-[10px] font-semibold uppercase tracking-wider text-[#A1A1AA]"
+              >
+                Quality
+              </label>
+              <select
+                id="chord-quality-select"
+                data-testid="chord-quality-select"
+                aria-label="Chord quality"
+                value={editingParts.quality}
+                onChange={(e) =>
+                  updateSelectedSlot(
+                    formatChordFromParts(editingParts.root, e.target.value, editingParts.bass)
+                  )
+                }
+                className="font-lcd min-h-[44px] rounded-lg border border-white/[0.12] bg-[#232326] px-3 text-xs font-bold text-[#F8FAFC] focus:border-[#A855F7] focus:outline-none"
+              >
+                {CHORD_QUALITIES.map((quality) => (
+                  <option key={quality} value={quality}>
+                    {quality}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="flex items-center gap-2">
+              <label
+                htmlFor="chord-bass-select"
+                className="font-lcd text-[10px] font-semibold uppercase tracking-wider text-[#A1A1AA]"
+              >
+                Slash Bass (/Note)
+              </label>
+              <select
+                id="chord-bass-select"
+                data-testid="chord-bass-select"
+                aria-label="Slash bass note"
+                value={editingParts.bass}
+                onChange={(e) =>
+                  updateSelectedSlot(
+                    formatChordFromParts(editingParts.root, editingParts.quality, e.target.value)
+                  )
+                }
+                className="font-lcd min-h-[44px] rounded-lg border border-white/[0.12] bg-[#232326] px-3 text-xs font-bold text-[#F8FAFC] focus:border-[#38BDF8] focus:outline-none"
+              >
+                <option value="">Auto (Root)</option>
+                {SLASH_BASS_OPTIONS.map((note) => (
+                  <option key={note} value={note}>
+                    /{note}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
         </div>
       )}
@@ -356,6 +405,15 @@ export function ChordEditor({
         >
           <Sparkles className="h-3.5 w-3.5" />
           <span>Suggest</span>
+        </button>
+        <button
+          type="button"
+          data-testid="chord-passing-btn"
+          aria-label="Insert Thai ballad passing split-bar chords"
+          onClick={handleAddPassing}
+          className="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-xl border border-[#F59E0B]/60 bg-[#F59E0B]/15 px-3 text-xs font-bold text-[#FCD34D] transition hover:bg-[#F59E0B]/25 active:scale-95"
+        >
+          <span>+ Passing</span>
         </button>
       </div>
 

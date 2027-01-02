@@ -9,6 +9,7 @@ import {
   voiceLeadProgression,
 } from '../audio/humanizer';
 import {
+  applyKeysTensionToMidiNotes,
   BASS_STYLE_PROFILES,
   BassPatchId,
   BassStep,
@@ -18,9 +19,11 @@ import {
   DrumPattern,
   getStepsPerBar,
   getTicksPerBar,
+  KEY_TO_SEMITONE,
   KEYS_STYLE_PROFILES,
   KeysPatchId,
   KeysStyleId,
+  KeysTensionLevel,
   MicroTimingProfile,
   MusicalKey,
   ParsedChord,
@@ -58,6 +61,8 @@ export interface SequenceConfig {
   keysPatch: KeysPatchId;
   bassStyle?: BassStyleId;
   keysStyle?: KeysStyleId;
+  keysTension?: KeysTensionLevel;
+  keysAutoFill?: boolean;
   bassLockToKick?: boolean;
   bassRhythmMask?: number[];
   keysRhythmMask?: number[];
@@ -163,6 +168,18 @@ function getBar4FillSpecs(timeSig: TimeSignature): {
   };
 }
 
+const MAJOR_SCALE_PCS = [0, 2, 4, 5, 7, 9, 11];
+
+function buildScaleMidiNotes(key: MusicalKey, minMidi: number, maxMidi: number): number[] {
+  const keyPc = ((KEY_TO_SEMITONE[key] ?? 0) % 12 + 12) % 12;
+  const scalePcSet = new Set(MAJOR_SCALE_PCS.map((iv) => (keyPc + iv) % 12));
+  const out: number[] = [];
+  for (let m = minMidi; m <= maxMidi; m++) {
+    if (scalePcSet.has(((m % 12) + 12) % 12)) out.push(m);
+  }
+  return out;
+}
+
 /**
  * Single source of truth used by BOTH live Web Audio playback and .MID export
  * to guarantee 100% Audio + MIDI parity.
@@ -179,6 +196,8 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
   const h = clamp(config.humanize, 0, 100) / 100;
   const grooveFeel: GrooveFeelId = config.grooveFeel ?? 'laid-back-68';
   const autoFill = config.autoFill !== false;
+  const keysTension: KeysTensionLevel = config.keysTension ?? 'clean';
+  const keysAutoFill = config.keysAutoFill === true;
   const mutedDrumLanes = config.mutedDrumLanes ?? {};
   const bassStyleProfile = config.bassStyle
     ? BASS_STYLE_PROFILES.find((p) => p.id === config.bassStyle)
@@ -655,7 +674,8 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
         config.keysStyle === 'indie-ep-comp' ||
         config.keysStyle === 'dream-sparkle' ||
         config.keysStyle === 'acoustic-strum' ||
-        config.keysStyle === 'chorus-lush';
+        config.keysStyle === 'chorus-lush' ||
+        config.keysStyle === 'ballad-accomp';
 
       const barSynthSteps: (SynthStep | null)[] = Array.from({ length: stepsPerBar }, (_, step) => {
         if (hasKeysMask && (config.keysRhythmMask![step] ?? 0) <= 0) {
@@ -713,7 +733,12 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
         const slotIdx = isSplitBar && step >= halfStep ? 1 : 0;
         const isFirstHalfSplit = isSplitBar && step < halfStep;
         const slotChord = barSlots[slotIdx];
-        const fullChordNotes = barVoiceLedSlots[bar][slotIdx];
+        const baseChordNotes = barVoiceLedSlots[bar][slotIdx];
+        const fullChordNotes = applyKeysTensionToMidiNotes(
+          baseChordNotes,
+          slotChord,
+          keysTension
+        );
         const lowestUpper = fullChordNotes[0] ?? 60;
         let lhRoot = Math.max(36, Math.min(59, lowestUpper - 12));
         if (slotChord.bassSemitone !== undefined) {
@@ -804,7 +829,18 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
             phraseProgress,
           });
 
-          const rawStartTick = barStartTick + step * ticksPerStep + swingTicks + hum.totalOffsetTicks;
+          const isBalladRoll =
+            config.keysStyle === 'ballad-accomp' &&
+            h > 0 &&
+            (hand === 'right' || hand === 'both' || hand === 'open') &&
+            noteEntries.length > 1;
+          const microRollMs = isBalladRoll
+            ? ((idx / (noteEntries.length - 1)) * (12 + 12 * h))
+            : 0;
+          const microRollTicks = microRollMs > 0 ? msToTicks(microRollMs, effectiveBpm, ppqn) : 0;
+
+          const rawStartTick =
+            barStartTick + step * ticksPerStep + swingTicks + hum.totalOffsetTicks + microRollTicks;
           const startTick = Math.max(0, Math.min(totalTicks - 10, rawStartTick));
           let durationTicks = Math.max(
             40,
@@ -831,10 +867,82 @@ export function buildPatternSequence(config: SequenceConfig): GeneratedSequence 
             startMs: ticksToMs(startTick, effectiveBpm, ppqn),
             durationMs: ticksToMs(durationTicks, effectiveBpm, ppqn),
             humanizeOffsetMs: hum.offsetMs,
-            strumOffsetMs: hum.strumOffsetMs,
+            strumOffsetMs: hum.strumOffsetMs + microRollMs,
             strumDirection,
           });
         });
+      }
+
+      // Auto Piano Fill: deterministic 2-to-4 note right-hand melodic transition into next bar chord
+      if (keysAutoFill) {
+        const lastSlotChord = barSlots[isSplitBar ? 1 : 0];
+        const nextBarIdx = (bar + 1) % config.bars;
+        const nextBarFirstChord = barParsedSlots[nextBarIdx][0];
+        const nextBarChordNotes = barVoiceLedSlots[nextBarIdx][0];
+        if (nextBarFirstChord.symbol !== lastSlotChord.symbol) {
+          const nextBarStartTick = (bar + 1) * ticksPerBar;
+          const fillSteps =
+            config.timeSig === '6/8'
+              ? isSplitBar
+                ? [10, 11]
+                : [9, 10, 11]
+              : isSplitBar
+              ? [14, 15]
+              : [13, 14, 15];
+          const scaleNotes = buildScaleMidiNotes(config.key, 60, 84);
+          if (scaleNotes.length > 0) {
+            const rawTarget =
+              nextBarChordNotes.length >= 2
+                ? nextBarChordNotes[Math.min(1 + (bar % 2), nextBarChordNotes.length - 1)]
+                : (nextBarChordNotes[0] ?? 67);
+            const clampedTarget = clamp(rawTarget, 62, 81);
+            let targetIdx = 0;
+            let bestDist = Infinity;
+            for (let si = 0; si < scaleNotes.length; si++) {
+              const d = Math.abs(scaleNotes[si] - clampedTarget);
+              if (d < bestDist) {
+                bestDist = d;
+                targetIdx = si;
+              }
+            }
+            const ascending = bar % 2 === 0;
+            fillSteps.forEach((fillStep, fIdx) => {
+              const stepsFromTarget = fillSteps.length - fIdx;
+              const noteIdx = clamp(
+                ascending ? targetIdx - stepsFromTarget : targetIdx + stepsFromTarget,
+                0,
+                scaleNotes.length - 1
+              );
+              const midiNote = scaleNotes[noteIdx];
+              const velocity = Math.round(clamp(58 + fIdx * 9 + (bar % 3) * 1, 58, 78));
+              const rawStartTick = barStartTick + fillStep * ticksPerStep;
+              const startTick = Math.max(0, Math.min(nextBarStartTick - 35, rawStartTick));
+              const maxAllowedDuration = nextBarStartTick - 15 - startTick;
+              if (maxAllowedDuration <= 0) return;
+              const desiredDuration = Math.round(ticksPerStep * 0.85);
+              const durationTicks = Math.max(20, Math.min(desiredDuration, maxAllowedDuration));
+              const safeDuration = Math.min(durationTicks, nextBarStartTick - 15 - startTick);
+              if (safeDuration <= 0) return;
+
+              events.push({
+                track: 'keys',
+                channel: 1,
+                role: 'keys',
+                midiNote,
+                velocity,
+                barIndex: bar,
+                stepIndex: fillStep,
+                startTick,
+                durationTicks: safeDuration,
+                startMs: ticksToMs(startTick, effectiveBpm, ppqn),
+                durationMs: ticksToMs(safeDuration, effectiveBpm, ppqn),
+                humanizeOffsetMs: 0,
+                strumOffsetMs: 0,
+                isFill: true,
+              });
+            });
+          }
+        }
       }
     }
   }

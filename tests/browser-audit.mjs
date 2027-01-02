@@ -39,6 +39,7 @@ const KEYS_STYLE_IDS = [
   'dream-sparkle',
   'acoustic-strum',
   'chorus-lush',
+  'ballad-accomp',
 ];
 
 function containsBytes(haystack, needle) {
@@ -183,7 +184,32 @@ async function runAudit() {
       console.log(`[AUDIT][${vp.name}] Inline chord-chip-0 visible=${chordChipVisible}`);
       if (!chordChipVisible) failures.push(`${vp.name} inline ChordEditor not visible`);
 
-      // 3b. TASK-010: Quick Paste split-bar progression & verify ChordEditor split/slash controls >= 44px
+      // 3a. TASK-012: Verify chord-passing-btn >= 44px, inserts split-bar passing chords, and Undo reverts cleanly
+      const passingBtn = page.locator('[data-testid="chord-passing-btn"]');
+      const passingBox = await passingBtn.boundingBox();
+      if (!(await passingBtn.isVisible()) || !passingBox || passingBox.height < 44) {
+        failures.push(`${vp.name} chord-passing-btn invalid (h=${passingBox?.height})`);
+      }
+      await page.locator('[data-testid="chord-paste-input"]').fill('C | Am | F | G');
+      await page.locator('[data-testid="chord-paste-apply-btn"]').click();
+      await page.waitForTimeout(80);
+      const beforePassing = (await page.locator('[data-testid="chord-chip-0"]').innerText()).replace(/\s+/g, ' ').trim();
+      await passingBtn.click();
+      await page.waitForTimeout(100);
+      const afterPassing = (await page.locator('[data-testid="chord-chip-0"]').innerText()).replace(/\s+/g, ' ').trim();
+      console.log(`[AUDIT][${vp.name}] Passing chords: "${beforePassing}" -> "${afterPassing}"`);
+      if (!afterPassing.includes('|') || afterPassing === beforePassing) {
+        failures.push(`${vp.name} chord-passing-btn did not insert passing split-bar chord (got "${afterPassing}")`);
+      }
+      await page.locator('[data-testid="undo-btn"]').click();
+      await page.waitForTimeout(100);
+      const afterUndo = (await page.locator('[data-testid="chord-chip-0"]').innerText()).replace(/\s+/g, ' ').trim();
+      console.log(`[AUDIT][${vp.name}] After Undo chord-chip-0="${afterUndo}"`);
+      if (afterUndo !== beforePassing) {
+        failures.push(`${vp.name} undo-btn did not revert passing chords (expected "${beforePassing}", got "${afterUndo}")`);
+      }
+
+      // 3b. TASK-010: Quick Paste split-bar progression & verify ChordEditor split/slash/quality controls >= 44px
       await page.locator('[data-testid="chord-paste-input"]').fill('G D/F# | Em7 D | C Bm | Am D');
       await page.locator('[data-testid="chord-paste-apply-btn"]').click();
       await page.waitForTimeout(100);
@@ -195,7 +221,7 @@ async function runAudit() {
 
       await page.locator('[data-testid="chord-chip-0"]').click();
       await page.waitForTimeout(100);
-      for (const id of ['chord-split-toggle', 'chord-half-0-btn', 'chord-half-1-btn', 'chord-bass-select']) {
+      for (const id of ['chord-split-toggle', 'chord-half-0-btn', 'chord-half-1-btn', 'chord-quality-select', 'chord-bass-select']) {
         const loc = page.locator(`[data-testid="${id}"]`);
         const vis = await loc.isVisible();
         const box = await loc.boundingBox();
@@ -203,7 +229,7 @@ async function runAudit() {
           failures.push(`${vp.name} ${id} invalid (vis=${vis}, h=${box?.height})`);
         }
       }
-      console.log(`[AUDIT][${vp.name}] Split-bar toggle, half tabs, and slash bass select visible & >=44px`);
+      console.log(`[AUDIT][${vp.name}] Split-bar toggle, half tabs, quality select, and slash bass select visible & >=44px`);
       await page.locator('[data-testid="chord-chip-0"]').click(); // close popover
       await checkOverflow(page, vp.name, 'after split-bar paste', failures);
 
@@ -300,7 +326,17 @@ async function runAudit() {
           failures.push(`${vp.name} keys-style-${ksId} height < 44px (${box?.height})`);
         }
       }
-      console.log(`[AUDIT][${vp.name}] All 8 Keys Style cards visible & >=44px`);
+      console.log(`[AUDIT][${vp.name}] All 9 Keys Style cards (incl. ballad-accomp) visible & >=44px`);
+
+      for (const id of ['keys-tension-clean', 'keys-tension-warm', 'keys-tension-lush', 'keys-auto-fill-toggle']) {
+        const loc = page.locator(`[data-testid="${id}"]`);
+        const vis = await loc.isVisible();
+        const box = await loc.boundingBox();
+        if (!vis || !box || box.height < 44) {
+          failures.push(`${vp.name} ${id} invalid (vis=${vis}, h=${box?.height})`);
+        }
+      }
+      console.log(`[AUDIT][${vp.name}] Keys tension color (clean/warm/lush) & Auto Piano Fill toggle visible & >=44px`);
 
       const keysStep0 = page.locator('[data-testid="keys-step-0"]');
       const keysStep0Box = await keysStep0.boundingBox();

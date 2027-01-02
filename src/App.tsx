@@ -13,6 +13,7 @@ import {
   KEYS_STYLE_PROFILES,
   KeysPatchId,
   KeysStyleId,
+  KeysTensionLevel,
   MusicalKey,
   SynthStep,
   THAI_INDIE_FEELS,
@@ -124,6 +125,8 @@ interface HistorySnapshot {
   bassLockToKick?: boolean;
   bassRhythmMask?: number[] | null;
   keysRhythmMask?: number[] | null;
+  keysTension?: KeysTensionLevel;
+  keysAutoFill?: boolean;
 }
 
 export function App() {
@@ -205,6 +208,8 @@ export function App() {
   const [bassLockToKick, setBassLockToKick] = useState<boolean>(false);
   const [bassRhythmMask, setBassRhythmMask] = useState<number[] | null>(null);
   const [keysRhythmMask, setKeysRhythmMask] = useState<number[] | null>(null);
+  const [keysTension, setKeysTension] = useState<KeysTensionLevel>('warm');
+  const [keysAutoFill, setKeysAutoFill] = useState<boolean>(true);
 
   // Transport & playback state
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
@@ -288,10 +293,12 @@ export function App() {
       bassLockToKick,
       bassRhythmMask: bassRhythmMask ? [...bassRhythmMask] : null,
       keysRhythmMask: keysRhythmMask ? [...keysRhythmMask] : null,
+      keysTension,
+      keysAutoFill,
     };
     setUndoStack((prev) => [...prev.slice(-(MAX_HISTORY - 1)), snap]);
     setRedoStack([]);
-  }, [sections, activeSectionId, grooveFeel, humanize, swing, bassLockToKick, bassRhythmMask, keysRhythmMask]);
+  }, [sections, activeSectionId, grooveFeel, humanize, swing, bassLockToKick, bassRhythmMask, keysRhythmMask, keysTension, keysAutoFill]);
 
   const handleUndo = useCallback(() => {
     setUndoStack((prev) => {
@@ -308,6 +315,8 @@ export function App() {
           bassLockToKick,
           bassRhythmMask: bassRhythmMask ? [...bassRhythmMask] : null,
           keysRhythmMask: keysRhythmMask ? [...keysRhythmMask] : null,
+          keysTension,
+          keysAutoFill,
         },
       ]);
       setSections(cloneSongSections(last.sections));
@@ -318,9 +327,11 @@ export function App() {
       if (last.bassLockToKick !== undefined) setBassLockToKick(last.bassLockToKick);
       if (last.bassRhythmMask !== undefined) setBassRhythmMask(last.bassRhythmMask ? [...last.bassRhythmMask] : null);
       if (last.keysRhythmMask !== undefined) setKeysRhythmMask(last.keysRhythmMask ? [...last.keysRhythmMask] : null);
+      if (last.keysTension !== undefined) setKeysTension(last.keysTension);
+      if (last.keysAutoFill !== undefined) setKeysAutoFill(last.keysAutoFill);
       return prev.slice(0, -1);
     });
-  }, [sections, activeSectionId, grooveFeel, humanize, swing, bassLockToKick, bassRhythmMask, keysRhythmMask]);
+  }, [sections, activeSectionId, grooveFeel, humanize, swing, bassLockToKick, bassRhythmMask, keysRhythmMask, keysTension, keysAutoFill]);
 
   const handleRedo = useCallback(() => {
     setRedoStack((prev) => {
@@ -337,6 +348,8 @@ export function App() {
           bassLockToKick,
           bassRhythmMask: bassRhythmMask ? [...bassRhythmMask] : null,
           keysRhythmMask: keysRhythmMask ? [...keysRhythmMask] : null,
+          keysTension,
+          keysAutoFill,
         },
       ]);
       setSections(cloneSongSections(next.sections));
@@ -347,9 +360,11 @@ export function App() {
       if (next.bassLockToKick !== undefined) setBassLockToKick(next.bassLockToKick);
       if (next.bassRhythmMask !== undefined) setBassRhythmMask(next.bassRhythmMask ? [...next.bassRhythmMask] : null);
       if (next.keysRhythmMask !== undefined) setKeysRhythmMask(next.keysRhythmMask ? [...next.keysRhythmMask] : null);
+      if (next.keysTension !== undefined) setKeysTension(next.keysTension);
+      if (next.keysAutoFill !== undefined) setKeysAutoFill(next.keysAutoFill);
       return prev.slice(0, -1);
     });
-  }, [sections, activeSectionId, grooveFeel, humanize, swing, bassLockToKick, bassRhythmMask, keysRhythmMask]);
+  }, [sections, activeSectionId, grooveFeel, humanize, swing, bassLockToKick, bassRhythmMask, keysRhythmMask, keysTension, keysAutoFill]);
 
   const activePreset = useMemo(
     () => presets.find((p) => p.id === activePresetId) ?? presets[0],
@@ -459,6 +474,8 @@ export function App() {
       keysPatch,
       bassStyle,
       keysStyle,
+      keysTension,
+      keysAutoFill,
       bassLockToKick,
       bassRhythmMask:
         bassRhythmMask && bassRhythmMask.length === expectedLen ? bassRhythmMask : undefined,
@@ -485,6 +502,8 @@ export function App() {
       keysPatch,
       bassStyle,
       keysStyle,
+      keysTension,
+      keysAutoFill,
       bassLockToKick,
       bassRhythmMask,
       keysRhythmMask,
@@ -1754,6 +1773,8 @@ export function App() {
               chords={activeChords}
               keysStyle={keysStyle}
               keysPatch={keysPatch}
+              keysTension={keysTension}
+              keysAutoFill={keysAutoFill}
               stepsPerBar={expectedLen}
               activeStepMask={effectiveKeysMask}
               hasCustomMask={Boolean(keysRhythmMask && keysRhythmMask.length === expectedLen)}
@@ -1766,6 +1787,14 @@ export function App() {
                 setKeysRhythmMask(null);
               }}
               onChangeKeysPatch={setKeysPatch}
+              onChangeKeysTension={(level) => {
+                pushHistory();
+                setKeysTension(level);
+              }}
+              onToggleKeysAutoFill={() => {
+                pushHistory();
+                setKeysAutoFill((prev) => !prev);
+              }}
               onToggleRhythmStep={(stepIdx) => {
                 pushHistory();
                 setKeysRhythmMask(() => {
